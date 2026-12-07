@@ -13,6 +13,7 @@ Replace `current_player` with your real session check (Steam ticket, PlayFab, JW
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -53,7 +54,9 @@ async def current_player(authorization: str | None = Header(default=None)) -> st
         raise HTTPException(status_code=401, detail="Missing game session")
     if token.startswith("be_live_"):
         raise HTTPException(status_code=400, detail="Never send BrainEngine keys from the client")
-    return token[:64]  # e.g. look the token up in your session store and return its player id
+    # Real backends look the token up in their session store and return the stored player id.
+    # Never use the raw token as the id: player ids end up in BrainEngine scope ids, storage and logs.
+    return hashlib.sha256(token.encode()).hexdigest()[:32]
 
 
 class EventIn(BaseModel):
