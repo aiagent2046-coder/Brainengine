@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import httpx
 
+from ._version import __version__
 from .exceptions import (
     BrainAuthError,
     BrainConfigError,
@@ -72,7 +73,7 @@ def _resolve_client_config(
     """
     resolved_url = (base_url or os.getenv("BRAINENGINE_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
     headers: dict[str, str] = {
-        "User-Agent": "brainengine-sdk-python/0.2.1",
+        "User-Agent": f"brainengine-sdk-python/{__version__}",
         "Accept": "application/json",
     }
     if public:
