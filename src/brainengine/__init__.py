@@ -21,7 +21,7 @@ from .npc import (
 )
 from .webhooks import sign_webhook_payload, verify_webhook_signature
 
-__version__ = "0.2.1"
+from ._version import __version__
 
 __all__ = [
     "__version__",
