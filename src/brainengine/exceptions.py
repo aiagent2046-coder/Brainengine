@@ -7,6 +7,14 @@ class BrainEngineError(RuntimeError):
     """Base exception for all BrainEngine SDK errors."""
 
 
+class BrainConfigError(BrainEngineError):
+    """Raised locally, before any request, when the client is misconfigured.
+
+    Examples: no API key without an explicit ``public=True``, or a public (keyless)
+    client asked to touch a scope other than the shared demo sandbox.
+    """
+
+
 class BrainTransportError(BrainEngineError):
     """Raised on network timeouts or connection failures."""
 

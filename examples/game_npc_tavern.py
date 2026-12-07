@@ -68,7 +68,7 @@ def run_tavern_simulation() -> None:
     mode = "PERSISTENT MULTI-NPC (be_live_)" if api_key else "PUBLIC CLOUD SANDBOX (keyless)"
     print(f"=== BrainEngine Game NPC Demo [{mode}] ===")
 
-    with BrainEngine(api_key=api_key or None) as brain:
+    with (BrainEngine(api_key=api_key) if api_key else BrainEngine(public=True)) as brain:
         health = brain.health()
         bus = brain.sandbox_bus(scope_id="npc:tor_guard" if api_key else "demo:sandbox")
         print(f"Connected to {brain.base_url} (engine v{health.get('version')}, SubAgentBus active={bool(bus)})\n")

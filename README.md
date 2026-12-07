@@ -20,9 +20,13 @@ from brainengine import BrainEngine
 
 brain = BrainEngine(api_key="be_live_...")  # or export BRAINENGINE_API_KEY
 brain.ingest("vip:guest_42", "Flight landed late, exhausted.", detected_timezone="Europe/London")
-tick = brain.heartbeat("vip:guest_42")
-print(tick["effective_decision"]["action"])  # "none" (respects quiet hours / space) or "message"
+tick = brain.heartbeat("vip:guest_42")  # evaluate only; nothing is committed
+if tick["effective_decision"]["action"] == "message":
+    send_my_message(...)  # your delivery
+    brain.heartbeat("vip:guest_42", commit_proactive_send=True)  # start cooldown only after a real send
 ```
+
+`heartbeat()` only evaluates by default. Commit (`commit_proactive_send=True`) when you actually deliver the message: a commit starts the cooldown and counts toward the daily limit.
 
 Open https://brain.drydock.co/neuro-studio, paste your `be_live_...` key and `vip:guest_42`, and watch the 9-neuron connectome and 5 neurotransmitters (`DA`, `NE`, `5HT`, `OX`, `GABA`) react in real time with zero PII stored in telemetry.
 
@@ -52,7 +56,7 @@ asyncio.run(main())
 ```python
 from brainengine import BrainEngine
 
-with BrainEngine() as public_brain:
+with BrainEngine(public=True) as public_brain:  # keyless: limited to the shared demo:sandbox scope
     snap = public_brain.live_connectome("demo:sandbox")
     pulse = public_brain.sandbox_pulse(
         stimuli={"sensor_warmth": 0.9, "sensor_conflict": 0.95},
@@ -60,6 +64,8 @@ with BrainEngine() as public_brain:
     )
     print("Opened gates:", pulse["pulse"]["opened_motor_gates"])
 ```
+
+A client without a key must be created with `public=True`; it can only touch `demo:sandbox` and raises `BrainConfigError` for anything else. A missing or blank key without `public=True` also raises `BrainConfigError` instead of silently switching to the public sandbox.
 
 ## Verifying `X-Brain-Signature` Webhooks
 
@@ -86,7 +92,7 @@ Numbers follow ECMAScript `Number.prototype.toString` exactly as RFC 8785 requir
 
 ## Autonomous Game NPCs (Python & Unity C#)
 
-BrainEngine keeps RPG guards, healers, and merchants in-character under player provocation while gating routine background ticks at **0 LLM tokens** (`< 0.2 ms` deterministic bus hops) and automatically blocking shop/upsell prompts during combat or medical emergencies.
+BrainEngine keeps RPG guards, healers, and merchants in-character under player provocation while gating routine background ticks at **0 LLM tokens** (`< 0.2 ms` deterministic bus hops). `is_trade_or_upsell_vetoed(response)` keeps shop/upsell prompts blocked for the whole crisis window (urgent-escalation gate fired or still refractory, bus `upsell_blocked`/red zone, or GABA ≥ 0.55) and fails closed on responses it cannot interpret.
 
 - **Python Tavern Demo** (Bran Blacksmith, Mira Healer, Tor Watchman — runs keyless on `demo:sandbox` or persistent with `be_live_...`):
   ```bash
@@ -108,6 +114,7 @@ BrainEngine keeps RPG guards, healers, and merchants in-character under player p
 | `BrainQuotaExceededError` | `429` | Plan `max_scopes` or `daily_tick_limit` reached |
 | `BrainValidationError` | `422` | Empty `scope_id` or malformed request fields |
 | `BrainTransportError` | Network | Timeout or connection error after automatic retries |
+| `BrainConfigError` | — (local) | No API key without `public=True`, or a public client used outside `demo:sandbox` |
 
 ## License
 

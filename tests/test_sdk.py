@@ -136,7 +136,7 @@ class BrainEngineSDKTests(unittest.TestCase):
             return httpx.Response(200, json={"chain_verified": True, "hops": 5})
 
         transport = httpx.MockTransport(handler)
-        with BrainEngine(base_url="https://brain.drydock.co", transport=transport) as pub_client:
+        with BrainEngine(public=True, base_url="https://brain.drydock.co", transport=transport) as pub_client:
             res = pub_client.sandbox_bus()
             self.assertTrue(res["chain_verified"])
         with BrainEngine(api_key="be_live_studio_secret", base_url="https://brain.drydock.co", transport=transport) as auth_client:
