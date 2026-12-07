@@ -98,7 +98,30 @@ BrainEngine keeps RPG guards, healers, and merchants in-character under player p
   ```bash
   python examples/game_npc_tavern.py
   ```
-- **Unity 2021+ / Unity 6 C# Component**: copy `examples/unity/BrainEngineNpcClient.cs` onto any NPC `GameObject` (`UnityWebRequest`, zero NuGet dependencies).
+- **Unity 2021+ / Unity 6 C# Component**: copy `examples/unity/BrainEngineNpcClient.cs` onto any NPC `GameObject` (`UnityWebRequest`, zero NuGet dependencies). It talks to **your game backend**, never to BrainEngine directly — see below.
+
+### Never ship a `be_live_...` key in a game build
+
+Anything inside a client build (serialized fields, assets, IL2CPP metadata) and anything it sends can be extracted by players, and the key grants access to every scope and the quota of your tenant. Keep the key on your server and put `NpcGateway` in front of it:
+
+```text
+Unity client ──(player's game session)──▶ your backend + NpcGateway ──(be_live_ key)──▶ BrainEngine Cloud
+```
+
+```python
+from brainengine import AsyncBrainEngine, NpcGateway
+
+brain = AsyncBrainEngine(api_key=os.environ["BRAINENGINE_API_KEY"])  # server environment only
+gateway = NpcGateway(brain, allowed_npcs={"bran_blacksmith", "mira_healer", "tor_guard"})
+
+await gateway.player_event(player_id, "tor_guard", "Player slaps the guard", client_event_id="int_8812")
+decision = await gateway.evaluate_bark(player_id, "tor_guard")   # evaluates only
+if decision["should_bark"]:
+    ...  # play the bark
+    await gateway.commit_bark(player_id, "tor_guard")             # start the cooldown
+```
+
+`NpcGateway` builds scopes itself (`npc:<id>` or per-player `npc:<id>:p:<player>`), accepts only allow-listed NPC ids, namespaces event ids per player, caps text length, rate-limits each player, and exposes no profile, usage, sleep, sandbox or arbitrary-scope calls. A complete FastAPI backend for the Unity component is in `examples/unity/game_backend.py`.
 - **Multilingual Persona Sanitizer**:
   ```python
   from brainengine import sanitize_npc_line

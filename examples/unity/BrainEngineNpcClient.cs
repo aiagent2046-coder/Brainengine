@@ -1,5 +1,11 @@
 // Apache-2.0 — BrainEngine Unity C# Client for Autonomous Game NPCs (Unity 2021+ / Unity 6)
 // Drop onto any NPC GameObject. Zero external NuGet packages required.
+//
+// SECURITY: this component never holds a BrainEngine API key. Anything inside a game build
+// (serialized fields, assets, IL2CPP metadata) and anything it sends can be extracted by
+// players, and a `be_live_...` key grants access to every scope and the quota of your tenant.
+// The component talks to YOUR game backend (see game_backend.py next to this file), which
+// authenticates the player with your own game session and keeps the key on the server.
 
 using System;
 using System.Text;
@@ -11,29 +17,48 @@ using UnityEngine.Networking;
 namespace BrainEngine.Unity
 {
     [Serializable]
-    public class IngestEventRequest
+    public class NpcEventRequest
     {
-        public string scope_id;
-        public string event_id;
-        public string user_input;
+        public string text;
         public string environment_cue;
+        public string event_id;
     }
 
     [Serializable]
-    public class HeartbeatTickRequest
+    public class NpcBarkDecision
     {
-        public bool commit_proactive_send = false;
+        public string npc_id;
+        public bool should_bark;
+        public string intention;
+        public bool trade_vetoed;
     }
 
     public class BrainEngineNpcClient : MonoBehaviour
     {
-        [Header("BrainEngine Cloud Connection")]
-        public string baseUrl = "https://brain.drydock.co";
-        public string apiKey = "be_live_replace_me";
-        public string npcScopeId = "npc:tor_guard";
+        [Header("Your game backend (holds the BrainEngine key server-side)")]
+        [Tooltip("Base URL of your own backend, e.g. https://api.mygame.com. Never brain.drydock.co.")]
+        public string gameBackendUrl = "https://api.example-game.com";
+
+        [Tooltip("NPC id from the backend allow-list, e.g. tor_guard.")]
+        public string npcId = "tor_guard";
+
+        // Set at runtime after the player logs in. Not serialized, so it never lands in scenes or prefabs.
+        [NonSerialized] private string _playerSessionToken;
 
         private static readonly Regex CjkLeakRegex =
-            new Regex(@"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+", RegexOptions.Compiled);
+            new Regex(@"[　-〿぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯]+", RegexOptions.Compiled);
+
+        /// <summary>
+        /// Provide the player's game session token (from your own login flow). A BrainEngine key is rejected.
+        /// </summary>
+        public void SetPlayerSession(string sessionToken)
+        {
+            if (!string.IsNullOrEmpty(sessionToken) && sessionToken.Trim().StartsWith("be_live_", StringComparison.Ordinal))
+            {
+                throw new ArgumentException("Never put a BrainEngine API key in the game client; pass your game session token.");
+            }
+            _playerSessionToken = sessionToken;
+        }
 
         /// <summary>
         /// Scrubs stray CJK tokens from multilingual LLM persona generations before UI subtitles/TTS.
@@ -41,39 +66,43 @@ namespace BrainEngine.Unity
         public static string SanitizeNpcLine(string rawLine)
         {
             if (string.IsNullOrEmpty(rawLine)) return string.Empty;
-            return CjkLeakRegex.Replace(rawLine, string.Empty).Trim();
+            return Regex.Replace(CjkLeakRegex.Replace(rawLine, " "), @"\s{2,}", " ").Trim();
         }
 
         /// <summary>
-        /// Feeds a player interaction or world crisis (brawl, provocation, trade offer) into the NPC scope.
+        /// Feeds a player interaction or world event (brawl, provocation, trade offer) into the NPC memory.
+        /// Pass a stable eventId (e.g. your interaction id) so retries are deduplicated.
         /// </summary>
-        public async Task<string> IngestWorldEventAsync(string stimulus, string environmentCue = "tavern_day")
+        public Task<string> SendWorldEventAsync(string text, string environmentCue = "tavern_day", string eventId = null)
         {
-            var payload = new IngestEventRequest
-            {
-                scope_id = npcScopeId,
-                event_id = "evt_" + Guid.NewGuid().ToString("N").Substring(0, 16),
-                user_input = stimulus,
-                environment_cue = environmentCue
-            };
-            return await PostJsonAsync("/v1/ingest", JsonUtility.ToJson(payload));
+            var payload = new NpcEventRequest { text = text, environment_cue = environmentCue, event_id = eventId };
+            return PostJsonAsync($"/npc/{Uri.EscapeDataString(npcId)}/events", JsonUtility.ToJson(payload));
         }
 
         /// <summary>
-        /// Evaluates biological GABA anti-spam & autonomy gate before the NPC initiates unprompted barks.
-        /// Pass commitSend = true only when the NPC will actually play the bark: committing starts
-        /// the cooldown and counts toward the daily limit.
+        /// Asks whether the NPC should bark unprompted right now. Evaluates only; nothing is committed.
         /// </summary>
-        public async Task<string> EvaluateHeartbeatAsync(bool commitSend = false)
+        public async Task<NpcBarkDecision> EvaluateBarkAsync()
         {
-            string encodedScope = Uri.EscapeDataString(npcScopeId);
-            var payload = new HeartbeatTickRequest { commit_proactive_send = commitSend };
-            return await PostJsonAsync($"/v1/heartbeat/{encodedScope}", JsonUtility.ToJson(payload));
+            string json = await PostJsonAsync($"/npc/{Uri.EscapeDataString(npcId)}/bark/evaluate", "{}");
+            return JsonUtility.FromJson<NpcBarkDecision>(json);
+        }
+
+        /// <summary>
+        /// Call after the bark was actually played: starts the NPC's cooldown on the server.
+        /// </summary>
+        public Task<string> CommitBarkAsync()
+        {
+            return PostJsonAsync($"/npc/{Uri.EscapeDataString(npcId)}/bark/commit", "{}");
         }
 
         private async Task<string> PostJsonAsync(string path, string jsonBody)
         {
-            string url = baseUrl.TrimEnd('/') + path;
+            if (string.IsNullOrEmpty(_playerSessionToken))
+            {
+                throw new InvalidOperationException("Call SetPlayerSession() after the player logs in.");
+            }
+            string url = gameBackendUrl.TrimEnd('/') + path;
             byte[] bodyBytes = Encoding.UTF8.GetBytes(jsonBody);
 
             using var req = new UnityWebRequest(url, "POST");
@@ -81,10 +110,7 @@ namespace BrainEngine.Unity
             req.downloadHandler = new DownloadHandlerBuffer();
             req.timeout = 15;
             req.SetRequestHeader("Content-Type", "application/json");
-            if (!string.IsNullOrWhiteSpace(apiKey))
-            {
-                req.SetRequestHeader("X-API-Key", apiKey.Trim());
-            }
+            req.SetRequestHeader("Authorization", "Bearer " + _playerSessionToken);
 
             var op = req.SendWebRequest();
             while (!op.isDone)
@@ -94,7 +120,7 @@ namespace BrainEngine.Unity
 
             if (req.result != UnityWebRequest.Result.Success)
             {
-                throw new Exception($"BrainEngine HTTP {req.responseCode}: {req.downloadHandler.text}");
+                throw new Exception($"Game backend HTTP {req.responseCode}: {req.downloadHandler.text}");
             }
             return req.downloadHandler.text;
         }
