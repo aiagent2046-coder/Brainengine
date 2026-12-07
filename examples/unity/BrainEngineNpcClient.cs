@@ -22,7 +22,7 @@ namespace BrainEngine.Unity
     [Serializable]
     public class HeartbeatTickRequest
     {
-        public bool commit_proactive_send = true;
+        public bool commit_proactive_send = false;
     }
 
     public class BrainEngineNpcClient : MonoBehaviour
@@ -61,8 +61,10 @@ namespace BrainEngine.Unity
 
         /// <summary>
         /// Evaluates biological GABA anti-spam & autonomy gate before the NPC initiates unprompted barks.
+        /// Pass commitSend = true only when the NPC will actually play the bark: committing starts
+        /// the cooldown and counts toward the daily limit.
         /// </summary>
-        public async Task<string> EvaluateHeartbeatAsync(bool commitSend = true)
+        public async Task<string> EvaluateHeartbeatAsync(bool commitSend = false)
         {
             string encodedScope = Uri.EscapeDataString(npcScopeId);
             var payload = new HeartbeatTickRequest { commit_proactive_send = commitSend };

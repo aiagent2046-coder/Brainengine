@@ -1,7 +1,9 @@
 """Clean-room IETF RFC 8785 (JSON Canonicalization Scheme) & SHA-256 receipt helper.
 
-Zero third-party dependencies. Guarantees `10.0 == 10` and UTF-16 code-unit key sorting
-for deterministic verification of BrainEngine & Drydock cryptographic receipts.
+Zero third-party dependencies. Numbers are serialized exactly like ECMAScript
+``Number.prototype.toString`` (RFC 8785 §3.2.2.3): ``10.0 -> 10``, ``1e-6 -> 0.000001``,
+``3.2e-7 -> 3.2e-7``, ``1e20 -> 100000000000000000000``. Object members are sorted by
+UTF-16 code units (§3.2.3) and strings are emitted as literal UTF-8 (§3.2.2.2).
 """
 
 from __future__ import annotations
@@ -9,21 +11,64 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from decimal import Decimal
 from typing import Any
 
+# I-JSON (RFC 7493) safe integer range: every integer in it is exactly representable
+# as an IEEE-754 double, so it serializes identically in every JCS implementation.
+_MAX_SAFE_INTEGER = 2**53 - 1
 
-def _format_number(val: int | float) -> str:
-    if isinstance(val, bool):
-        return "true" if val else "false"
-    if isinstance(val, int):
-        return str(val)
+
+def _format_double(val: float) -> str:
+    """ECMAScript Number::toString(x) for a finite IEEE-754 double (ECMA-262 §6.1.6.1.20)."""
     if not math.isfinite(val):
         raise ValueError("RFC 8785 forbids NaN or Infinity in JSON numbers.")
     if val == 0.0:
-        return "0"
-    if val.is_integer() and abs(val) < (1 << 53):
-        return str(int(val))
-    return json.dumps(val)
+        return "0"  # also covers -0.0
+    sign = "-" if val < 0 else ""
+    # repr() yields the shortest digit string that round-trips, which is exactly the
+    # digit selection ECMAScript requires; only the layout of those digits differs.
+    _, digit_tuple, exponent = Decimal(repr(abs(val))).as_tuple()
+    assert isinstance(exponent, int)
+    digits = "".join(map(str, digit_tuple)).lstrip("0")
+    stripped = digits.rstrip("0")
+    exponent += len(digits) - len(stripped)
+    digits = stripped
+    k = len(digits)  # number of significant digits
+    n = k + exponent  # value == 0.<digits> * 10**n
+    if k <= n <= 21:
+        body = digits + "0" * (n - k)
+    elif 0 < n <= 21:
+        body = f"{digits[:n]}.{digits[n:]}"
+    elif -6 < n <= 0:
+        body = "0." + "0" * (-n) + digits
+    else:
+        exp = n - 1
+        exp_str = f"e+{exp}" if exp > 0 else f"e-{-exp}"
+        body = (digits if k == 1 else f"{digits[0]}.{digits[1:]}") + exp_str
+    return sign + body
+
+
+def _format_integer(val: int) -> str:
+    if abs(val) > _MAX_SAFE_INTEGER:
+        raise ValueError(
+            f"Integer {val} is outside the I-JSON safe range (±(2**53 - 1)); "
+            "RFC 8785 numbers are IEEE-754 doubles, so it cannot be canonicalized losslessly."
+        )
+    return str(val)
+
+
+def _format_string(val: str) -> str:
+    try:
+        val.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("RFC 8785 requires valid Unicode strings (lone surrogate found).") from exc
+    return json.dumps(val, ensure_ascii=False)
+
+
+def _utf16_sort_key(key: str) -> bytes:
+    # Big-endian UTF-16 bytes compare exactly like the sequence of UTF-16 code units.
+    return key.encode("utf-16-be", "surrogatepass")
 
 
 def jcs_canonicalize(obj: Any) -> str:
@@ -32,20 +77,21 @@ def jcs_canonicalize(obj: Any) -> str:
         return "null"
     if isinstance(obj, bool):
         return "true" if obj else "false"
-    if isinstance(obj, (int, float)):
-        return _format_number(obj)
+    if isinstance(obj, int):
+        return _format_integer(obj)
+    if isinstance(obj, float):
+        return _format_double(obj)
     if isinstance(obj, str):
-        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+        return _format_string(obj)
     if isinstance(obj, (list, tuple)):
         return "[" + ",".join(jcs_canonicalize(item) for item in obj) + "]"
     if isinstance(obj, dict):
-        sorted_items = sorted(
-            obj.items(),
-            key=lambda kv: list(str(kv[0]).encode("utf-16-be")),
-        )
+        for key in obj:
+            if not isinstance(key, str):
+                raise TypeError(f"RFC 8785 object member names must be str, got {type(key)!r}")
         parts = [
-            f"{json.dumps(str(k), ensure_ascii=False)}:{jcs_canonicalize(v)}"
-            for k, v in sorted_items
+            f"{_format_string(k)}:{jcs_canonicalize(v)}"
+            for k, v in sorted(obj.items(), key=lambda kv: _utf16_sort_key(kv[0]))
         ]
         return "{" + ",".join(parts) + "}"
     raise TypeError(f"Unsupported type for RFC 8785 canonicalization: {type(obj)!r}")

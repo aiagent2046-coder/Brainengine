@@ -13,6 +13,7 @@ import httpx
 
 from .exceptions import (
     BrainAuthError,
+    BrainConfigError,
     BrainHTTPError,
     BrainQuotaExceededError,
     BrainTransportError,
@@ -59,6 +60,48 @@ def _encode_scope_path(scope_id: str) -> str:
     return quote(cleaned, safe=":$_-.")
 
 
+def _resolve_client_config(
+    api_key: str | None,
+    base_url: str | None,
+    public: bool,
+) -> tuple[str, dict[str, str]]:
+    """Validates key/public-mode settings and returns (base_url, default headers).
+
+    A missing or blank key is an error unless the caller opts into the keyless public
+    sandbox explicitly; it never silently downgrades an authenticated client.
+    """
+    resolved_url = (base_url or os.getenv("BRAINENGINE_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+    headers: dict[str, str] = {
+        "User-Agent": "brainengine-sdk-python/0.2.1",
+        "Accept": "application/json",
+    }
+    if public:
+        if api_key is not None and api_key.strip():
+            raise BrainConfigError("Pass either api_key=... or public=True, not both.")
+        return resolved_url, headers
+    resolved_key = (api_key if api_key is not None else os.getenv("BRAINENGINE_API_KEY", "")).strip()
+    if not resolved_key:
+        raise BrainConfigError(
+            "No BrainEngine API key: pass api_key=..., set BRAINENGINE_API_KEY, "
+            "or use public=True for the keyless demo sandbox."
+        )
+    headers["X-API-Key"] = resolved_key
+    return resolved_url, headers
+
+
+def _check_public_scope(public: bool, scope_id: str, operation: str) -> None:
+    if public and scope_id.strip() != SANDBOX_SCOPE:
+        raise BrainConfigError(
+            f"{operation} without an API key is limited to the shared {SANDBOX_SCOPE!r} scope; "
+            f"got {scope_id!r}. Pass api_key=... to work with your own scopes."
+        )
+
+
+def _require_key(public: bool, operation: str) -> None:
+    if public:
+        raise BrainConfigError(f"{operation} requires an API key; this client was created with public=True.")
+
+
 def _build_ingest_payload(
     scope_id: str,
     user_input: str,
@@ -93,28 +136,34 @@ def _build_ingest_payload(
     return payload
 
 
+def _build_bus_body(public: bool, scope_id: str, extra: dict[str, Any] | None) -> dict[str, Any]:
+    body: dict[str, Any] = dict(extra or {})
+    body["scope_id"] = scope_id  # `extra` must not silently retarget the request to another scope
+    _check_public_scope(public, scope_id, "sandbox_bus()")
+    return body
+
+
 class BrainEngine:
-    """Synchronous client for BrainEngine Cloud (`https://brain.drydock.co`)."""
+    """Synchronous client for BrainEngine Cloud (`https://brain.drydock.co`).
+
+    Pass ``api_key`` (or set ``BRAINENGINE_API_KEY``) for your own scopes, or create the
+    client with ``public=True`` to use the keyless, shared ``demo:sandbox`` scope only.
+    """
 
     def __init__(
         self,
         api_key: str | None = None,
         *,
+        public: bool = False,
         base_url: str | None = None,
         timeout: float = 20.0,
         max_retries: int = 2,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        resolved_key = (api_key if api_key is not None else os.getenv("BRAINENGINE_API_KEY", "")).strip()
-        resolved_url = (base_url or os.getenv("BRAINENGINE_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+        resolved_url, headers = _resolve_client_config(api_key, base_url, public)
         self.base_url = resolved_url
+        self.public = public
         self.max_retries = max(0, int(max_retries))
-        headers: dict[str, str] = {
-            "User-Agent": "brainengine-sdk-python/0.2.1",
-            "Accept": "application/json",
-        }
-        if resolved_key:
-            headers["X-API-Key"] = resolved_key
         self._client = httpx.Client(
             base_url=self.base_url,
             headers=headers,
@@ -161,9 +210,11 @@ class BrainEngine:
 
     def usage(self) -> dict[str, Any]:
         """Returns live scope & daily tick quota usage for the authenticated `be_live_...` key."""
+        _require_key(self.public, "usage()")
         return self._request("GET", "/v1/tenant/usage")
 
     def profile(self) -> dict[str, Any]:
+        _require_key(self.public, "profile()")
         return self._request("GET", "/v1/profile")
 
     def ingest(
@@ -178,7 +229,12 @@ class BrainEngine:
         detected_timezone: str | None = None,
         environment_cue: str | None = None,
     ) -> dict[str, Any]:
-        """Ingests a user message/event into an isolated scope (`event_id` is idempotent)."""
+        """Ingests a user message/event into an isolated scope.
+
+        Retries inside the SDK reuse the same ``event_id``. Pass a stable ``event_id``
+        (e.g. your platform's message id) so your own retries are deduplicated too.
+        """
+        _require_key(self.public, "ingest()")
         payload = _build_ingest_payload(
             scope_id,
             user_input,
@@ -193,10 +249,17 @@ class BrainEngine:
 
     def state(self, scope_id: str) -> dict[str, Any]:
         """Fetches 7 fast affective axes, 12 slow organism modes, world context, and intentions."""
+        _require_key(self.public, "state()")
         return self._request("GET", f"/v1/state/{_encode_scope_path(scope_id)}")
 
-    def heartbeat(self, scope_id: str, *, commit_proactive_send: bool = True) -> dict[str, Any]:
-        """Evaluates biological silence/cooldown policy and decides whether to reach out proactively."""
+    def heartbeat(self, scope_id: str, *, commit_proactive_send: bool = False) -> dict[str, Any]:
+        """Evaluates the silence/cooldown policy and decides whether to reach out proactively.
+
+        By default this only evaluates. Pass ``commit_proactive_send=True`` only when you are
+        actually going to deliver the message: committing starts the cooldown and counts
+        towards the daily limit, even if your delivery later fails.
+        """
+        _require_key(self.public, "heartbeat()")
         return self._request(
             "POST",
             f"/v1/heartbeat/{_encode_scope_path(scope_id)}",
@@ -206,11 +269,13 @@ class BrainEngine:
 
     def sleep(self, scope_id: str) -> dict[str, Any]:
         """Runs REM memory consolidation and Hebbian plasticity for `scope_id`."""
+        _require_key(self.public, "sleep()")
         return self._request("POST", f"/v1/sleep/{_encode_scope_path(scope_id)}", json_body={}, idempotent=False)
 
     def live_connectome(self, scope_id: str = SANDBOX_SCOPE) -> dict[str, Any]:
         """Fetches Zero-PII 9-neuron connectome, 5 neurotransmitters, and SHA-256 Drydock chain."""
-        prefix = "/v1/neuro/live" if "X-API-Key" in self._client.headers else "/neuro-studio/api/live"
+        _check_public_scope(self.public, scope_id, "live_connectome()")
+        prefix = "/neuro-studio/api/live" if self.public else "/v1/neuro/live"
         return self._request("GET", f"{prefix}/{_encode_scope_path(scope_id)}")
 
     def sandbox_pulse(
@@ -222,9 +287,10 @@ class BrainEngine:
         reward_signal: float = 0.8,
     ) -> dict[str, Any]:
         """Fires a synaptic pulse, sleep consolidation, or circuit reset in Neuro Studio."""
+        _check_public_scope(self.public, scope_id, "sandbox_pulse()")
         return self._request(
             "POST",
-            "/v1/neuro/sandbox-pulse" if "X-API-Key" in self._client.headers else "/neuro-studio/api/sandbox-pulse",
+            "/neuro-studio/api/sandbox-pulse" if self.public else "/v1/neuro/sandbox-pulse",
             json_body={
                 "scope_id": scope_id,
                 "action": action,
@@ -241,12 +307,10 @@ class BrainEngine:
         extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Executes the deterministic 5-hop SubAgentBus chain and records SHA-256 receipts."""
-        body: dict[str, Any] = {"scope_id": scope_id}
-        if extra:
-            body.update(extra)
+        body = _build_bus_body(self.public, scope_id, extra)
         return self._request(
             "POST",
-            "/v1/neuro/sandbox-bus" if "X-API-Key" in self._client.headers else "/neuro-studio/api/sandbox-bus",
+            "/neuro-studio/api/sandbox-bus" if self.public else "/v1/neuro/sandbox-bus",
             json_body=body,
             idempotent=False,
         )
@@ -257,27 +321,26 @@ class BrainEngine:
 
 
 class AsyncBrainEngine:
-    """Asynchronous client for BrainEngine Cloud (`https://brain.drydock.co`)."""
+    """Asynchronous client for BrainEngine Cloud (`https://brain.drydock.co`).
+
+    Pass ``api_key`` (or set ``BRAINENGINE_API_KEY``) for your own scopes, or create the
+    client with ``public=True`` to use the keyless, shared ``demo:sandbox`` scope only.
+    """
 
     def __init__(
         self,
         api_key: str | None = None,
         *,
+        public: bool = False,
         base_url: str | None = None,
         timeout: float = 20.0,
         max_retries: int = 2,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        resolved_key = (api_key if api_key is not None else os.getenv("BRAINENGINE_API_KEY", "")).strip()
-        resolved_url = (base_url or os.getenv("BRAINENGINE_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+        resolved_url, headers = _resolve_client_config(api_key, base_url, public)
         self.base_url = resolved_url
+        self.public = public
         self.max_retries = max(0, int(max_retries))
-        headers: dict[str, str] = {
-            "User-Agent": "brainengine-sdk-python/0.2.1",
-            "Accept": "application/json",
-        }
-        if resolved_key:
-            headers["X-API-Key"] = resolved_key
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
             headers=headers,
@@ -323,9 +386,12 @@ class AsyncBrainEngine:
         return await self._request("GET", "/healthz")
 
     async def usage(self) -> dict[str, Any]:
+        """Returns live scope & daily tick quota usage for the authenticated `be_live_...` key."""
+        _require_key(self.public, "usage()")
         return await self._request("GET", "/v1/tenant/usage")
 
     async def profile(self) -> dict[str, Any]:
+        _require_key(self.public, "profile()")
         return await self._request("GET", "/v1/profile")
 
     async def ingest(
@@ -340,6 +406,8 @@ class AsyncBrainEngine:
         detected_timezone: str | None = None,
         environment_cue: str | None = None,
     ) -> dict[str, Any]:
+        """Ingests a user message/event into an isolated scope (see `BrainEngine.ingest`)."""
+        _require_key(self.public, "ingest()")
         payload = _build_ingest_payload(
             scope_id,
             user_input,
@@ -353,9 +421,12 @@ class AsyncBrainEngine:
         return await self._request("POST", "/v1/ingest", json_body=payload, idempotent=True)
 
     async def state(self, scope_id: str) -> dict[str, Any]:
+        _require_key(self.public, "state()")
         return await self._request("GET", f"/v1/state/{_encode_scope_path(scope_id)}")
 
-    async def heartbeat(self, scope_id: str, *, commit_proactive_send: bool = True) -> dict[str, Any]:
+    async def heartbeat(self, scope_id: str, *, commit_proactive_send: bool = False) -> dict[str, Any]:
+        """Evaluates the proactive-outreach policy (see `BrainEngine.heartbeat` for commit semantics)."""
+        _require_key(self.public, "heartbeat()")
         return await self._request(
             "POST",
             f"/v1/heartbeat/{_encode_scope_path(scope_id)}",
@@ -364,10 +435,12 @@ class AsyncBrainEngine:
         )
 
     async def sleep(self, scope_id: str) -> dict[str, Any]:
+        _require_key(self.public, "sleep()")
         return await self._request("POST", f"/v1/sleep/{_encode_scope_path(scope_id)}", json_body={}, idempotent=False)
 
     async def live_connectome(self, scope_id: str = SANDBOX_SCOPE) -> dict[str, Any]:
-        prefix = "/v1/neuro/live" if "X-API-Key" in self._client.headers else "/neuro-studio/api/live"
+        _check_public_scope(self.public, scope_id, "live_connectome()")
+        prefix = "/neuro-studio/api/live" if self.public else "/v1/neuro/live"
         return await self._request("GET", f"{prefix}/{_encode_scope_path(scope_id)}")
 
     async def sandbox_pulse(
@@ -378,9 +451,10 @@ class AsyncBrainEngine:
         stimuli: dict[str, float] | None = None,
         reward_signal: float = 0.8,
     ) -> dict[str, Any]:
+        _check_public_scope(self.public, scope_id, "sandbox_pulse()")
         return await self._request(
             "POST",
-            "/v1/neuro/sandbox-pulse" if "X-API-Key" in self._client.headers else "/neuro-studio/api/sandbox-pulse",
+            "/neuro-studio/api/sandbox-pulse" if self.public else "/v1/neuro/sandbox-pulse",
             json_body={
                 "scope_id": scope_id,
                 "action": action,
@@ -397,12 +471,10 @@ class AsyncBrainEngine:
         extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Executes the deterministic 5-hop SubAgentBus chain and records SHA-256 receipts."""
-        body: dict[str, Any] = {"scope_id": scope_id}
-        if extra:
-            body.update(extra)
+        body = _build_bus_body(self.public, scope_id, extra)
         return await self._request(
             "POST",
-            "/v1/neuro/sandbox-bus" if "X-API-Key" in self._client.headers else "/neuro-studio/api/sandbox-bus",
+            "/neuro-studio/api/sandbox-bus" if self.public else "/v1/neuro/sandbox-bus",
             json_body=body,
             idempotent=False,
         )
