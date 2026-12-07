@@ -10,6 +10,7 @@ from .exceptions import (
     BrainTransportError,
     BrainValidationError,
 )
+from .gateway import GatewayError, NpcGateway
 from .jcs import jcs_canonicalize, jcs_sha256
 from .npc import (
     DEFAULT_GABA_VETO_THRESHOLD,
@@ -35,6 +36,8 @@ __all__ = [
     "BrainAuthError",
     "BrainQuotaExceededError",
     "BrainValidationError",
+    "NpcGateway",
+    "GatewayError",
     "jcs_canonicalize",
     "jcs_sha256",
     "sanitize_npc_line",
