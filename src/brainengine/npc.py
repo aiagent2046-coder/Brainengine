@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
 _CJK_CONTAMINATION_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
@@ -59,18 +60,75 @@ def sanitize_npc_line(
     return cleaned
 
 
-def is_trade_or_upsell_vetoed(snapshot_or_pulse: dict[str, Any]) -> bool:
-    """Returns True during combat/medical crises when GABA inhibition blocks merchant/shop prompts."""
-    pulse = snapshot_or_pulse.get("pulse")
-    if isinstance(pulse, dict):
-        gates = pulse.get("opened_motor_gates") or []
-        if "gate_urgent_escalation" in gates and "gate_proactive_outreach" not in gates:
-            return True
-    nt = (
-        snapshot_or_pulse.get("neurotransmitters")
-        or (snapshot_or_pulse.get("snapshot") or {}).get("neurotransmitters")
-        or {}
-    )
-    if isinstance(nt, dict) and float(nt.get("GABA", 0.0)) >= 0.72:
+URGENT_GATE = "gate_urgent_escalation"
+# Same brake level the engine's own Drydock arbiter uses for upsell/sales codes.
+DEFAULT_GABA_VETO_THRESHOLD = 0.55
+
+
+def _sections(payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The payload itself plus the nested blocks BrainEngine responses carry."""
+    found: list[Mapping[str, Any]] = [payload]
+    for key in ("snapshot", "pulse", "bus_result"):
+        nested = payload.get(key)
+        if isinstance(nested, Mapping):
+            found.append(nested)
+    return found
+
+
+def is_trade_or_upsell_vetoed(
+    snapshot_or_pulse: Mapping[str, Any],
+    *,
+    gaba_threshold: float = DEFAULT_GABA_VETO_THRESHOLD,
+) -> bool:
+    """Returns True while shop/upsell prompts must stay blocked (combat, medical crisis, overload).
+
+    Accepts a `sandbox_pulse()` / `live_connectome()` / `sandbox_bus()` response. The veto
+    holds for the whole crisis window, not only on the pulse where the urgent gate fired:
+
+    - the bus arbiter set ``upsell_blocked`` or put the action in the ``red`` zone;
+    - ``gate_urgent_escalation`` fired in this pulse, or is still in its refractory window
+      (the engine keeps it there for minutes after a crisis spike);
+    - GABA is at or above ``gaba_threshold`` (default: the engine's own 0.55 brake).
+
+    Fail-closed: a payload with no recognisable signal, or with malformed values,
+    is treated as vetoed rather than as permission to sell.
+    """
+    if not isinstance(snapshot_or_pulse, Mapping):
         return True
-    return False
+    recognised = False
+    try:
+        for section in _sections(snapshot_or_pulse):
+            if "upsell_blocked" in section:
+                recognised = True
+                if section["upsell_blocked"] is not False:
+                    return True
+            for zone_key in ("risk_zone", "action_conformal_zone"):
+                if zone_key in section:
+                    recognised = True
+                    if str(section[zone_key]).lower() == "red":
+                        return True
+            if "opened_motor_gates" in section:
+                recognised = True
+                gates = section["opened_motor_gates"] or []
+                if not isinstance(gates, (list, tuple)) or URGENT_GATE in gates:
+                    return True
+            neurons = section.get("neurons")
+            if neurons is not None:
+                if not isinstance(neurons, (list, tuple)):
+                    return True
+                for neuron in neurons:
+                    if isinstance(neuron, Mapping) and neuron.get("neuron_id") == URGENT_GATE:
+                        recognised = True
+                        if neuron.get("in_refractory") is not False:
+                            return True
+            nt = section.get("neurotransmitters")
+            if nt is not None:
+                if not isinstance(nt, Mapping) or "GABA" not in nt:
+                    return True
+                recognised = True
+                gaba = float(nt["GABA"])
+                if not gaba < gaba_threshold:  # also catches NaN
+                    return True
+    except (TypeError, ValueError):
+        return True
+    return not recognised
