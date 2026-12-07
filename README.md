@@ -82,6 +82,8 @@ assert jcs_canonicalize({"b": 10.0, "a": 10}) == '{"a":10,"b":10}'
 digest = jcs_sha256({"gate": "PASS", "score": 9.5})
 ```
 
+Numbers follow ECMAScript `Number.prototype.toString` exactly as RFC 8785 requires (`3.2e-7`, `0.00005`, `100000000000000000000`). Integers outside ±(2^53 − 1), non-`str` member names and lone surrogates raise instead of producing a digest no other implementation can reproduce.
+
 ## Autonomous Game NPCs (Python & Unity C#)
 
 BrainEngine keeps RPG guards, healers, and merchants in-character under player provocation while gating routine background ticks at **0 LLM tokens** (`< 0.2 ms` deterministic bus hops) and automatically blocking shop/upsell prompts during combat or medical emergencies.
