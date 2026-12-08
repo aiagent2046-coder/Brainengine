@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import time
 import uuid
@@ -103,6 +104,30 @@ def _require_key(public: bool, operation: str) -> None:
         raise BrainConfigError(f"{operation} requires an API key; this client was created with public=True.")
 
 
+def _finite_number(name: str, value: Any) -> float:
+    """Validates a numeric engine input locally: JSON has no NaN/Infinity, and a bool is a bug."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise BrainValidationError(422, f"{name} must be a number, got {type(value).__name__}.")
+    number = float(value)
+    if not math.isfinite(number):
+        raise BrainValidationError(422, f"{name} must be a finite number, got {number}.")
+    return number
+
+
+def _build_pulse_body(
+    scope_id: str,
+    action: str,
+    stimuli: dict[str, float] | None,
+    reward_signal: float,
+) -> dict[str, Any]:
+    return {
+        "scope_id": scope_id,
+        "action": action,
+        "stimuli": {key: _finite_number(f"stimuli[{key!r}]", val) for key, val in (stimuli or {}).items()},
+        "reward_signal": _finite_number("reward_signal", reward_signal),
+    }
+
+
 def _build_ingest_payload(
     scope_id: str,
     user_input: str,
@@ -127,7 +152,7 @@ def _build_ingest_payload(
     if reaction is not None:
         payload["reaction"] = reaction
     if intensity is not None:
-        payload["intensity"] = float(intensity)
+        payload["intensity"] = _finite_number("intensity", intensity)
     if detected_location is not None:
         payload["detected_location"] = detected_location
     if detected_timezone is not None:
@@ -292,12 +317,7 @@ class BrainEngine:
         return self._request(
             "POST",
             "/neuro-studio/api/sandbox-pulse" if self.public else "/v1/neuro/sandbox-pulse",
-            json_body={
-                "scope_id": scope_id,
-                "action": action,
-                "stimuli": stimuli or {},
-                "reward_signal": float(reward_signal),
-            },
+            json_body=_build_pulse_body(scope_id, action, stimuli, reward_signal),
             idempotent=False,
         )
 
@@ -456,12 +476,7 @@ class AsyncBrainEngine:
         return await self._request(
             "POST",
             "/neuro-studio/api/sandbox-pulse" if self.public else "/v1/neuro/sandbox-pulse",
-            json_body={
-                "scope_id": scope_id,
-                "action": action,
-                "stimuli": stimuli or {},
-                "reward_signal": float(reward_signal),
-            },
+            json_body=_build_pulse_body(scope_id, action, stimuli, reward_signal),
             idempotent=False,
         )
 

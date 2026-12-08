@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -90,9 +91,19 @@ def is_trade_or_upsell_vetoed(
       (the engine keeps it there for minutes after a crisis spike);
     - GABA is at or above ``gaba_threshold`` (default: the engine's own 0.55 brake).
 
-    Fail-closed: a payload with no recognisable signal, or with malformed values,
-    is treated as vetoed rather than as permission to sell.
+    Fail-closed: a payload with no recognisable signal, or with malformed values
+    (a GABA level that is not a finite non-negative number), is treated as vetoed
+    rather than as permission to sell.
+
+    Raises:
+        ValueError: if ``gaba_threshold`` is not a finite number.
     """
+    if (
+        isinstance(gaba_threshold, bool)
+        or not isinstance(gaba_threshold, (int, float))
+        or not math.isfinite(gaba_threshold)
+    ):
+        raise ValueError(f"gaba_threshold must be a finite number, got {gaba_threshold!r}.")
     if not isinstance(snapshot_or_pulse, Mapping):
         return True
     recognised = False
@@ -105,7 +116,7 @@ def is_trade_or_upsell_vetoed(
             for zone_key in ("risk_zone", "action_conformal_zone"):
                 if zone_key in section:
                     recognised = True
-                    if str(section[zone_key]).lower() == "red":
+                    if str(section[zone_key]).strip().lower() == "red":
                         return True
             if "opened_motor_gates" in section:
                 recognised = True
@@ -126,8 +137,10 @@ def is_trade_or_upsell_vetoed(
                 if not isinstance(nt, Mapping) or "GABA" not in nt:
                     return True
                 recognised = True
-                gaba = float(nt["GABA"])
-                if not gaba < gaba_threshold:  # also catches NaN
+                gaba = nt["GABA"]
+                if isinstance(gaba, bool) or not isinstance(gaba, (int, float)):
+                    return True
+                if not 0.0 <= gaba < gaba_threshold:  # NaN and ±inf fail this too
                     return True
     except (TypeError, ValueError):
         return True

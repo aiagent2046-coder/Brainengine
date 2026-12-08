@@ -94,11 +94,32 @@ class FailClosedTests(unittest.TestCase):
             {"pulse": {"opened_motor_gates": "gate_urgent_escalation"}},
             {"snapshot": {"neurons": "n/a"}},
             {"bus_result": {"upsell_blocked": None}},
+            {"neurotransmitters": {"GABA": float("-inf")}},
+            {"neurotransmitters": {"GABA": float("inf")}},
+            {"neurotransmitters": {"GABA": -0.2}},
+            {"neurotransmitters": {"GABA": False}},
+            {"neurotransmitters": {"GABA": "0.1"}},
             None,
         ]
         for case in cases:
             with self.subTest(case=case):
                 self.assertTrue(is_trade_or_upsell_vetoed(case))
+
+
+    def test_red_zone_is_matched_regardless_of_case_and_padding(self) -> None:
+        for zone in ("RED", "Red", " red ", "red\n"):
+            with self.subTest(zone=zone):
+                self.assertTrue(is_trade_or_upsell_vetoed({"risk_zone": zone}))
+                self.assertTrue(is_trade_or_upsell_vetoed({"action_conformal_zone": zone}))
+
+    def test_a_valid_low_gaba_still_permits_trade(self) -> None:
+        self.assertFalse(is_trade_or_upsell_vetoed({"neurotransmitters": {"GABA": 0.0}}))
+        self.assertFalse(is_trade_or_upsell_vetoed({"neurotransmitters": {"GABA": 0}}))
+
+    def test_threshold_must_be_a_finite_number(self) -> None:
+        for bad in (float("nan"), float("inf"), True):
+            with self.subTest(threshold=bad), self.assertRaises(ValueError):
+                is_trade_or_upsell_vetoed({"neurotransmitters": {"GABA": 0.1}}, gaba_threshold=bad)
 
 
 if __name__ == "__main__":

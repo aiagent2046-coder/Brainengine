@@ -15,6 +15,7 @@ endpoints, or commit an outreach it did not evaluate first.
 
 from __future__ import annotations
 
+import math
 import re
 import time
 import uuid
@@ -76,6 +77,11 @@ class NpcGateway:
         if not allowed or bad:
             raise ValueError(f"allowed_npcs must be non-empty lowercase ids ([a-z0-9_-]); invalid: {bad}")
         self._allowed = allowed
+        if isinstance(self.burst, bool) or not isinstance(self.burst, int) or self.burst < 1:
+            raise ValueError(f"burst must be an integer >= 1, got {self.burst!r}.")
+        rate = self.rate_per_minute
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not (math.isfinite(rate) and rate > 0):
+            raise ValueError(f"rate_per_minute must be a finite number > 0, got {rate!r}.")
 
     # -- validation -------------------------------------------------------------------
 
