@@ -2,7 +2,7 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
-## [Unreleased]
+## [0.3.1] — 2026-12-08
 
 ### Fixed
 - `intensity`, `reward_signal` and `stimuli` values must be finite numbers: NaN, ±Infinity and booleans now raise `BrainValidationError` locally instead of reaching the engine (older `httpx` sent `NaN`, which is not JSON) or failing with a bare `ValueError`.
