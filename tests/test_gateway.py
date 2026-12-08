@@ -149,6 +149,22 @@ class GatewayTests(unittest.TestCase):
             with self.subTest(allowed=allowed), self.assertRaises(ValueError):
                 NpcGateway(brain, allowed_npcs=allowed)
 
+    def test_gateway_refuses_a_rate_limit_that_cannot_work(self) -> None:
+        brain = AsyncBrainEngine(api_key="be_live_x", transport=httpx.MockTransport(FakeCloud()))
+        bad_settings: list[dict[str, Any]] = [
+            {"burst": 0},
+            {"burst": -1},
+            {"burst": 2.5},
+            {"burst": True},
+            {"rate_per_minute": 0},
+            {"rate_per_minute": -30},
+            {"rate_per_minute": float("nan")},
+            {"rate_per_minute": float("inf")},
+        ]
+        for settings in bad_settings:
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                NpcGateway(brain, allowed_npcs={"tor_guard"}, **settings)
+
 
 class UnityClientTests(unittest.TestCase):
     def test_unity_component_holds_no_brainengine_key(self) -> None:

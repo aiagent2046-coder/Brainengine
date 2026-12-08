@@ -145,5 +145,59 @@ class BrainEngineSDKTests(unittest.TestCase):
         self.assertEqual(seen_paths, ["/neuro-studio/api/sandbox-bus", "/v1/neuro/sandbox-bus"])
 
 
+class NumericInputTests(unittest.TestCase):
+    """Non-finite or boolean numbers are rejected locally, before any request is sent."""
+
+    BAD: tuple[Any, ...] = (float("nan"), float("inf"), float("-inf"), True)
+
+    def _brain(self, sent: list[httpx.Request]) -> BrainEngine:
+        def handler(req: httpx.Request) -> httpx.Response:
+            sent.append(req)
+            return httpx.Response(200, json={"ok": True})
+
+        return BrainEngine(api_key="be_live_ok", transport=httpx.MockTransport(handler))
+
+    def test_bad_intensity_reward_and_stimuli_never_leave_the_sdk(self) -> None:
+        sent: list[httpx.Request] = []
+        with self._brain(sent) as brain:
+            for bad in self.BAD:
+                with self.subTest(field="intensity", value=bad), self.assertRaises(BrainValidationError):
+                    brain.ingest("s1", "hello", intensity=bad)
+                with self.subTest(field="reward_signal", value=bad), self.assertRaises(BrainValidationError):
+                    brain.sandbox_pulse(scope_id="s1", reward_signal=bad)
+                with self.subTest(field="stimuli", value=bad), self.assertRaises(BrainValidationError):
+                    brain.sandbox_pulse(scope_id="s1", stimuli={"sensor_conflict": bad})
+        self.assertEqual(sent, [])
+
+    def test_async_client_validates_the_same_way(self) -> None:
+        sent: list[httpx.Request] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            sent.append(req)
+            return httpx.Response(200, json={"ok": True})
+
+        async def scenario() -> None:
+            async with AsyncBrainEngine(api_key="be_live_ok", transport=httpx.MockTransport(handler)) as brain:
+                with self.assertRaises(BrainValidationError):
+                    await brain.ingest("s1", "hello", intensity=float("nan"))
+                with self.assertRaises(BrainValidationError):
+                    await brain.sandbox_pulse(scope_id="s1", reward_signal=float("inf"))
+                with self.assertRaises(BrainValidationError):
+                    await brain.sandbox_pulse(scope_id="s1", stimuli={"x": float("-inf")})
+
+        asyncio.run(scenario())
+        self.assertEqual(sent, [])
+
+    def test_finite_numbers_are_sent_as_floats(self) -> None:
+        sent: list[httpx.Request] = []
+        with self._brain(sent) as brain:
+            brain.ingest("s1", "hello", intensity=1)
+            brain.sandbox_pulse(scope_id="s1", stimuli={"sensor_conflict": 2}, reward_signal=0)
+        ingest, pulse = (json.loads(r.content) for r in sent)
+        self.assertEqual(ingest["intensity"], 1.0)
+        self.assertEqual(pulse["stimuli"], {"sensor_conflict": 2.0})
+        self.assertEqual(pulse["reward_signal"], 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

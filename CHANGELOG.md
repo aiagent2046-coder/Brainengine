@@ -2,6 +2,13 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [Unreleased]
+
+### Fixed
+- `intensity`, `reward_signal` and `stimuli` values must be finite numbers: NaN, ±Infinity and booleans now raise `BrainValidationError` locally instead of reaching the engine (older `httpx` sent `NaN`, which is not JSON) or failing with a bare `ValueError`.
+- `is_trade_or_upsell_vetoed` fails closed on more malformed signals: a GABA level that is negative, infinite, boolean or a string now vetoes, and `risk_zone` / `action_conformal_zone` match `red` regardless of case and surrounding whitespace. A non-finite `gaba_threshold` raises `ValueError`.
+- `NpcGateway` rejects a rate limit that cannot work (`burst` < 1 or not an integer, `rate_per_minute` not a finite number > 0) with `ValueError` at construction.
+
 ## [0.3.0] — 2026-12-07
 
 ### Breaking changes
