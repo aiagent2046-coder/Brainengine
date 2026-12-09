@@ -5,6 +5,10 @@ Works in TWO modes out of the box against `https://brain.drydock.co`:
    developer can test GABA anti-provocation inhibition and crisis trade-veto immediately.
 2. Persistent Multi-NPC Mode (when `BRAINENGINE_API_KEY=be_live_...` is set): isolates each NPC
    in its own durable cloud scope (`npc:bran_blacksmith`, `npc:mira_healer`, `npc:tor_guard`).
+
+Each event carries a reward (how well it went for the NPC). Pulses only mark the active
+synapses as eligible; at closing time a rewarded sleep turns the evening's mean reward
+into Hebbian weight changes on exactly those synapses.
 """
 
 from __future__ import annotations
@@ -68,6 +72,8 @@ def run_tavern_simulation() -> None:
     mode = "PERSISTENT MULTI-NPC (be_live_)" if api_key else "PUBLIC CLOUD SANDBOX (keyless)"
     print(f"=== BrainEngine Game NPC Demo [{mode}] ===")
 
+    rewards: dict[str, list[float]] = {npc.scope_id: [] for npc in TAVERN_NPCS}
+
     with (BrainEngine(api_key=api_key) if api_key else BrainEngine(public=True)) as brain:
         health = brain.health()
         bus = brain.sandbox_bus(scope_id="npc:tor_guard" if api_key else "demo:sandbox")
@@ -81,11 +87,10 @@ def run_tavern_simulation() -> None:
                 merged_stimuli = {**base_stimuli, **npc.stimuli_bias}
                 if api_key:
                     brain.ingest(npc.scope_id, desc, event_id=f"{event_id}:{npc.scope_id}")
-                    pulse_res = brain.sandbox_pulse(
-                        scope_id=npc.scope_id, stimuli=merged_stimuli, reward_signal=reward
-                    )
+                    pulse_res = brain.sandbox_pulse(scope_id=npc.scope_id, stimuli=merged_stimuli)
                 else:
-                    pulse_res = brain.sandbox_pulse(stimuli=merged_stimuli, reward_signal=reward)
+                    pulse_res = brain.sandbox_pulse(stimuli=merged_stimuli)
+                rewards[npc.scope_id].append(reward)
 
                 gates = pulse_res.get("pulse", {}).get("opened_motor_gates", [])
                 trade_blocked = is_trade_or_upsell_vetoed(pulse_res)
@@ -95,6 +100,22 @@ def run_tavern_simulation() -> None:
                     f"| shop_veto={trade_blocked} | line: «{clean_line}»"
                 )
             print()
+
+        print("[NIGHT] The tavern closes; each NPC consolidates the evening.")
+        if api_key:
+            for npc in TAVERN_NPCS:
+                evening = rewards[npc.scope_id]
+                mean_reward = sum(evening) / len(evening) if evening else 0.0
+                night = brain.sleep(npc.scope_id, reward_signal=mean_reward)
+                print(
+                    f"  -> {npc.name:<20} | reward={mean_reward:+.2f} "
+                    f"| synapses_adjusted={night.get('synapses_adjusted')}"
+                )
+        else:
+            evening = [r for scope_rewards in rewards.values() for r in scope_rewards]
+            mean_reward = sum(evening) / len(evening) if evening else 0.0
+            night = brain.sandbox_pulse(action="sleep", reward_signal=mean_reward)
+            print(f"  -> demo:sandbox | reward={mean_reward:+.2f} | dream_vividness={night.get('dream_vividness')}")
 
 
 if __name__ == "__main__":

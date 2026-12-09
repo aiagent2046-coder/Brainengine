@@ -114,6 +114,14 @@ def _finite_number(name: str, value: Any) -> float:
     return number
 
 
+def _reward(value: Any) -> float:
+    """A learning reward: a finite number within [-1, 1]; out of range is a caller bug, not a clamp."""
+    number = _finite_number("reward_signal", value)
+    if not -1.0 <= number <= 1.0:
+        raise BrainValidationError(422, f"reward_signal must be within [-1, 1], got {number}.")
+    return number
+
+
 def _build_pulse_body(
     scope_id: str,
     action: str,
@@ -284,6 +292,10 @@ class BrainEngine:
         By default this only evaluates. Pass ``commit_proactive_send=True`` only when you are
         actually going to deliver the message: committing starts the cooldown and counts
         towards the daily limit, even if your delivery later fails.
+
+        On engine 1.8.0+ the response carries ``learning``: when the tenant's profile has
+        adaptive learning on, a heartbeat in the agent's quiet hours also runs the
+        automatic sleep, so keep heartbeats going at night for the agent to learn.
         """
         _require_key(self.public, "heartbeat()")
         return self._request(
@@ -293,10 +305,26 @@ class BrainEngine:
             idempotent=False,
         )
 
-    def sleep(self, scope_id: str) -> dict[str, Any]:
-        """Runs REM memory consolidation and Hebbian plasticity for `scope_id`."""
+    def sleep(self, scope_id: str, *, reward_signal: float = 0.0) -> dict[str, Any]:
+        """Runs REM consolidation and three-factor Hebbian plasticity for `scope_id`.
+
+        ``reward_signal`` in [-1, 1] is how well the period since the last sleep went:
+        positive strengthens, negative weakens the synapses that were recently active.
+        With the default 0.0 no synapse weight changes; only traces decay and the mode
+        baselines drift. Not retried: each call is one night of consolidation.
+        """
         _require_key(self.public, "sleep()")
-        return self._request("POST", f"/v1/sleep/{_encode_scope_path(scope_id)}", json_body={}, idempotent=False)
+        body = {"reward_signal": _reward(reward_signal)}
+        return self._request("POST", f"/v1/sleep/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False)
+
+    def learning_status(self, scope_id: str) -> dict[str, Any]:
+        """Returns the self-learning state of `scope_id` (engine 1.8.0+).
+
+        Pending outcome rewards, recent outcomes, the last automatic sleep and the
+        learned outreach multiplier.
+        """
+        _require_key(self.public, "learning_status()")
+        return self._request("GET", f"/v1/learning/{_encode_scope_path(scope_id)}")
 
     def live_connectome(self, scope_id: str = SANDBOX_SCOPE) -> dict[str, Any]:
         """Fetches Zero-PII 9-neuron connectome, 5 neurotransmitters, and SHA-256 Drydock chain."""
@@ -312,7 +340,12 @@ class BrainEngine:
         stimuli: dict[str, float] | None = None,
         reward_signal: float = 0.8,
     ) -> dict[str, Any]:
-        """Fires a synaptic pulse, sleep consolidation, or circuit reset in Neuro Studio."""
+        """Fires a synaptic pulse, sleep consolidation, or circuit reset in Neuro Studio.
+
+        ``reward_signal`` is used only by ``action="sleep"`` / ``"sleep_rem_cycle"``; a plain
+        ``"pulse"`` only marks the active synapses as eligible, and the next sleep applies
+        the reward to them.
+        """
         _check_public_scope(self.public, scope_id, "sandbox_pulse()")
         return self._request(
             "POST",
@@ -455,9 +488,18 @@ class AsyncBrainEngine:
             idempotent=False,
         )
 
-    async def sleep(self, scope_id: str) -> dict[str, Any]:
+    async def sleep(self, scope_id: str, *, reward_signal: float = 0.0) -> dict[str, Any]:
+        """Runs rewarded sleep consolidation (see `BrainEngine.sleep`)."""
         _require_key(self.public, "sleep()")
-        return await self._request("POST", f"/v1/sleep/{_encode_scope_path(scope_id)}", json_body={}, idempotent=False)
+        body = {"reward_signal": _reward(reward_signal)}
+        return await self._request(
+            "POST", f"/v1/sleep/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False
+        )
+
+    async def learning_status(self, scope_id: str) -> dict[str, Any]:
+        """Returns the self-learning state of `scope_id` (see `BrainEngine.learning_status`)."""
+        _require_key(self.public, "learning_status()")
+        return await self._request("GET", f"/v1/learning/{_encode_scope_path(scope_id)}")
 
     async def live_connectome(self, scope_id: str = SANDBOX_SCOPE) -> dict[str, Any]:
         _check_public_scope(self.public, scope_id, "live_connectome()")

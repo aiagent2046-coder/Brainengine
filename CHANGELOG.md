@@ -2,6 +2,17 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.4.0] — 2026-12-09
+
+### Added
+- `sleep(scope_id, *, reward_signal=0.0)` (sync and async) passes the reward to the engine's Hebbian sleep consolidation. Before, the SDK always sent an empty body, so the reward was 0 and no synapse weight could change. The reward must be a finite number within [-1, 1]; anything else raises `BrainValidationError` locally.
+- `learning_status(scope_id)` (sync and async) reads `GET /v1/learning/{scope_id}` (engine 1.8.0+): pending outcome rewards, recent outcomes, the last automatic sleep and the learned outreach multiplier.
+- README section "Self-Learning (Hebbian Sleep)".
+
+### Changed
+- `sleep()` now always sends `{"reward_signal": …}`. With the default 0.0 the engine behaves exactly as before.
+- Docs and examples no longer suggest that `reward_signal` on a plain `sandbox_pulse()` does anything: the engine uses it only for `action="sleep"`. The tavern demo now pulses during the evening and ends with a rewarded sleep per NPC.
+
 ## [0.3.1] — 2026-12-08
 
 ### Fixed
