@@ -22,6 +22,13 @@ namespace BrainEngine.Unity
         public string text;
         public string environment_cue;
         public string event_id;
+        public float game_hour = -1f; // < 0: not set (JsonUtility cannot serialize null)
+    }
+
+    [Serializable]
+    public class NpcBarkRequest
+    {
+        public float game_hour = -1f;
     }
 
     [Serializable]
@@ -39,8 +46,14 @@ namespace BrainEngine.Unity
         [Tooltip("Base URL of your own backend, e.g. https://api.mygame.com. Never brain.drydock.co.")]
         public string gameBackendUrl = "https://api.example-game.com";
 
-        [Tooltip("NPC id from the backend allow-list, e.g. tor_guard.")]
+        [Tooltip("NPC id from the backend allow-list, e.g. tor_guard. Its character (temperament) is set on the backend.")]
         public string npcId = "tor_guard";
+
+        /// <summary>
+        /// Optional source of the in-game hour [0, 24), e.g. () => DayNightCycle.Hour.
+        /// When set, every call carries it so NPCs with a game clock sleep when it is night in the game.
+        /// </summary>
+        [NonSerialized] public Func<float> GameHour;
 
         // Set at runtime after the player logs in. Not serialized, so it never lands in scenes or prefabs.
         [NonSerialized] private string _playerSessionToken;
@@ -75,7 +88,10 @@ namespace BrainEngine.Unity
         /// </summary>
         public Task<string> SendWorldEventAsync(string text, string environmentCue = "tavern_day", string eventId = null)
         {
-            var payload = new NpcEventRequest { text = text, environment_cue = environmentCue, event_id = eventId };
+            var payload = new NpcEventRequest
+            {
+                text = text, environment_cue = environmentCue, event_id = eventId, game_hour = CurrentGameHour()
+            };
             return PostJsonAsync($"/npc/{Uri.EscapeDataString(npcId)}/events", JsonUtility.ToJson(payload));
         }
 
@@ -84,7 +100,7 @@ namespace BrainEngine.Unity
         /// </summary>
         public async Task<NpcBarkDecision> EvaluateBarkAsync()
         {
-            string json = await PostJsonAsync($"/npc/{Uri.EscapeDataString(npcId)}/bark/evaluate", "{}");
+            string json = await PostJsonAsync($"/npc/{Uri.EscapeDataString(npcId)}/bark/evaluate", BarkBody());
             return JsonUtility.FromJson<NpcBarkDecision>(json);
         }
 
@@ -93,7 +109,19 @@ namespace BrainEngine.Unity
         /// </summary>
         public Task<string> CommitBarkAsync()
         {
-            return PostJsonAsync($"/npc/{Uri.EscapeDataString(npcId)}/bark/commit", "{}");
+            return PostJsonAsync($"/npc/{Uri.EscapeDataString(npcId)}/bark/commit", BarkBody());
+        }
+
+        private float CurrentGameHour()
+        {
+            if (GameHour == null) return -1f;
+            float hour = GameHour();
+            return hour >= 0f && hour < 24f ? hour : -1f;
+        }
+
+        private string BarkBody()
+        {
+            return JsonUtility.ToJson(new NpcBarkRequest { game_hour = CurrentGameHour() });
         }
 
         private async Task<string> PostJsonAsync(string path, string jsonBody)

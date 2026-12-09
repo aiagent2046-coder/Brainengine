@@ -131,6 +131,42 @@ BrainEngine keeps RPG guards, healers, and merchants in-character under player p
   ```
 - **Unity 2021+ / Unity 6 C# Component**: copy `examples/unity/BrainEngineNpcClient.cs` onto any NPC `GameObject` (`UnityWebRequest`, zero NuGet dependencies). It talks to **your game backend**, never to BrainEngine directly — see below.
 
+### A character per NPC (engine 1.9.0+)
+
+Every NPC runs on the same brain architecture but can have its own temperament. A **character** is a partial persona profile: Big Five `traits`, `proactive_threshold`, `night_hours`, prompts, mode baselines. Whatever a sheet leaves out comes from your tenant's `__default__` character, then from the engine. `"template": "game_npc"` starts a sheet from the game NPC pack.
+
+```python
+brain.set_character("stern_guard", {
+    "template": "game_npc",
+    "traits": {"extraversion": 0.2, "neuroticism": 0.6, "conscientiousness": 0.95},
+    "proactive_threshold": 0.9,
+    "clock": "game",            # night and sleep follow the game's clock, not the server's
+    "night_hours": [2, 5],
+})
+brain.ingest("npc:tor_guard", "Player slaps the guard", character_id="stern_guard", game_hour=21.5)
+brain.heartbeat("npc:tor_guard", character_id="stern_guard", game_hour=22)
+brain.get_character("stern_guard")      # sheet, revision and effective profile; None if missing
+brain.set_character("__default__", {"timezone": "Europe/Berlin"})  # your tenant-wide default
+```
+
+- `character_id` binds the scope to the character (once is enough; passing it again is cheap). Fifty guards can share one `stern_guard` sheet and still keep separate memories.
+- `game_hour` in `[0, 24)` is the game world's hour. With `"clock": "game"` the NPC's night comes from it; `"game_day_minutes": 24` makes the hour advance by itself between calls (one game day per 24 real minutes). Characters on the default wall clock ignore it.
+- Characters are private to your tenant and count towards your plan's scope quota.
+
+With `NpcGateway`, map NPCs to characters once and pass the game clock; every call then carries both:
+
+```python
+gateway = NpcGateway(
+    brain,
+    allowed_npcs={"bran_blacksmith", "mira_healer", "tor_guard"},
+    characters={"bran_blacksmith": "gruff_artisan", "mira_healer": "kind_healer", "tor_guard": "stern_guard"},
+    game_clock=lambda: world.hour,      # optional; a per-call game_hour wins
+)
+await gateway.sync_characters(CHARACTER_SHEETS)   # idempotent, e.g. at server start
+```
+
+In Unity set `npcClient.GameHour = () => DayNightCycle.Hour;` and the component sends the in-game hour with every call (see `examples/unity/game_backend.py` for three tavern characters).
+
 ### Never ship a `be_live_...` key in a game build
 
 Anything inside a client build (serialized fields, assets, IL2CPP metadata) and anything it sends can be extracted by players, and the key grants access to every scope and the quota of your tenant. Keep the key on your server and put `NpcGateway` in front of it:

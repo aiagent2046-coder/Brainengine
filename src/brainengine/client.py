@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 import time
+from collections.abc import Mapping
 import uuid
 from typing import Any
 from urllib.parse import quote
@@ -114,6 +116,45 @@ def _finite_number(name: str, value: Any) -> float:
     return number
 
 
+_CHARACTER_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,160}$")
+
+
+def _character_id(value: Any) -> str:
+    """A character id: 1-160 chars of [A-Za-z0-9_.:-] (the 't$' tenant namespace is the cloud's)."""
+    cid = value.strip() if isinstance(value, str) else ""
+    if not _CHARACTER_ID_RE.match(cid):
+        raise BrainValidationError(422, f"character_id must be 1-160 characters of [A-Za-z0-9_.:-], got {value!r}.")
+    return cid
+
+
+def _character_sheet(sheet: Any) -> dict[str, Any]:
+    if not isinstance(sheet, Mapping):
+        raise BrainValidationError(422, f"A character sheet must be a mapping, got {type(sheet).__name__}.")
+    return dict(sheet)
+
+
+def _game_hour(value: Any) -> float:
+    """The game world's hour of day: a finite number within [0, 24)."""
+    number = _finite_number("game_hour", value)
+    if not 0.0 <= number < 24.0:
+        raise BrainValidationError(422, f"game_hour must be within [0, 24), got {number}.")
+    return number
+
+
+def _character_fields(character_id: str | None, game_hour: float | None) -> dict[str, Any]:
+    """Optional ADR-0003 fields; absent when unused, so older engines see the old body."""
+    fields: dict[str, Any] = {}
+    if character_id is not None:
+        fields["character_id"] = _character_id(character_id)
+    if game_hour is not None:
+        fields["game_hour"] = _game_hour(game_hour)
+    return fields
+
+
+def _heartbeat_body(commit: bool, character_id: str | None, game_hour: float | None) -> dict[str, Any]:
+    return {"commit_proactive_send": bool(commit), **_character_fields(character_id, game_hour)}
+
+
 def _reward(value: Any) -> float:
     """A learning reward: a finite number within [-1, 1]; out of range is a caller bug, not a clamp."""
     number = _finite_number("reward_signal", value)
@@ -146,7 +187,10 @@ def _build_ingest_payload(
     detected_location: str | None = None,
     detected_timezone: str | None = None,
     environment_cue: str | None = None,
+    character_id: str | None = None,
+    game_hour: float | None = None,
 ) -> dict[str, Any]:
+    extra = _character_fields(character_id, game_hour)
     sc = scope_id.strip()
     txt = user_input.strip()
     if not sc or not txt:
@@ -167,6 +211,7 @@ def _build_ingest_payload(
         payload["detected_timezone"] = detected_timezone
     if environment_cue is not None:
         payload["environment_cue"] = environment_cue
+    payload.update(extra)
     return payload
 
 
@@ -262,11 +307,17 @@ class BrainEngine:
         detected_location: str | None = None,
         detected_timezone: str | None = None,
         environment_cue: str | None = None,
+        character_id: str | None = None,
+        game_hour: float | None = None,
     ) -> dict[str, Any]:
         """Ingests a user message/event into an isolated scope.
 
         Retries inside the SDK reuse the same ``event_id``. Pass a stable ``event_id``
         (e.g. your platform's message id) so your own retries are deduplicated too.
+
+        Engine 1.9.0+: ``character_id`` binds the scope to a character set with
+        `set_character` (its temperament); ``game_hour`` in [0, 24) is the game world's
+        hour, used when that character has ``"clock": "game"``.
         """
         _require_key(self.public, "ingest()")
         payload = _build_ingest_payload(
@@ -278,15 +329,51 @@ class BrainEngine:
             detected_location=detected_location,
             detected_timezone=detected_timezone,
             environment_cue=environment_cue,
+            character_id=character_id,
+            game_hour=game_hour,
         )
         return self._request("POST", "/v1/ingest", json_body=payload, idempotent=True)
+
+    # -- characters (engine 1.9.0+, ADR-0003) -------------------------------------------
+
+    def set_character(self, character_id: str, sheet: Mapping[str, Any]) -> dict[str, Any]:
+        """Creates or replaces a character sheet: a partial persona profile (Big Five
+        ``traits``, ``proactive_threshold``, ``night_hours``, ``clock``, prompts, ...).
+        Missing fields come from your tenant's ``__default__`` character, then the engine.
+        ``"template": "game_npc"`` starts from a vertical pack. Returns the effective profile."""
+        _require_key(self.public, "set_character()")
+        path = f"/v1/characters/{_character_id(character_id)}"
+        return self._request("PUT", path, json_body=_character_sheet(sheet), idempotent=True)
+
+    def get_character(self, character_id: str) -> dict[str, Any] | None:
+        """The sheet, revision and effective profile of a character, or None if it does not exist."""
+        _require_key(self.public, "get_character()")
+        try:
+            return self._request("GET", f"/v1/characters/{_character_id(character_id)}")
+        except BrainHTTPError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+
+    def delete_character(self, character_id: str) -> bool:
+        """Deletes a character; scopes bound to it fall back to the tenant default. True if it existed."""
+        _require_key(self.public, "delete_character()")
+        res = self._request("DELETE", f"/v1/characters/{_character_id(character_id)}", idempotent=True)
+        return bool(res.get("deleted"))
 
     def state(self, scope_id: str) -> dict[str, Any]:
         """Fetches 7 fast affective axes, 12 slow organism modes, world context, and intentions."""
         _require_key(self.public, "state()")
         return self._request("GET", f"/v1/state/{_encode_scope_path(scope_id)}")
 
-    def heartbeat(self, scope_id: str, *, commit_proactive_send: bool = False) -> dict[str, Any]:
+    def heartbeat(
+        self,
+        scope_id: str,
+        *,
+        commit_proactive_send: bool = False,
+        character_id: str | None = None,
+        game_hour: float | None = None,
+    ) -> dict[str, Any]:
         """Evaluates the silence/cooldown policy and decides whether to reach out proactively.
 
         By default this only evaluates. Pass ``commit_proactive_send=True`` only when you are
@@ -296,12 +383,15 @@ class BrainEngine:
         On engine 1.8.0+ the response carries ``learning``: when the tenant's profile has
         adaptive learning on, a heartbeat in the agent's quiet hours also runs the
         automatic sleep, so keep heartbeats going at night for the agent to learn.
+
+        ``character_id`` and ``game_hour`` work as in `ingest` (engine 1.9.0+).
         """
         _require_key(self.public, "heartbeat()")
+        body = _heartbeat_body(commit_proactive_send, character_id, game_hour)
         return self._request(
             "POST",
             f"/v1/heartbeat/{_encode_scope_path(scope_id)}",
-            json_body={"commit_proactive_send": bool(commit_proactive_send)},
+            json_body=body,
             idempotent=False,
         )
 
@@ -459,6 +549,8 @@ class AsyncBrainEngine:
         detected_location: str | None = None,
         detected_timezone: str | None = None,
         environment_cue: str | None = None,
+        character_id: str | None = None,
+        game_hour: float | None = None,
     ) -> dict[str, Any]:
         """Ingests a user message/event into an isolated scope (see `BrainEngine.ingest`)."""
         _require_key(self.public, "ingest()")
@@ -471,20 +563,54 @@ class AsyncBrainEngine:
             detected_location=detected_location,
             detected_timezone=detected_timezone,
             environment_cue=environment_cue,
+            character_id=character_id,
+            game_hour=game_hour,
         )
         return await self._request("POST", "/v1/ingest", json_body=payload, idempotent=True)
+
+    # -- characters (engine 1.9.0+, ADR-0003) -------------------------------------------
+
+    async def set_character(self, character_id: str, sheet: Mapping[str, Any]) -> dict[str, Any]:
+        """Creates or replaces a character sheet (see `BrainEngine.set_character`)."""
+        _require_key(self.public, "set_character()")
+        path = f"/v1/characters/{_character_id(character_id)}"
+        return await self._request("PUT", path, json_body=_character_sheet(sheet), idempotent=True)
+
+    async def get_character(self, character_id: str) -> dict[str, Any] | None:
+        """The sheet, revision and effective profile of a character, or None if it does not exist."""
+        _require_key(self.public, "get_character()")
+        try:
+            return await self._request("GET", f"/v1/characters/{_character_id(character_id)}")
+        except BrainHTTPError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+
+    async def delete_character(self, character_id: str) -> bool:
+        """Deletes a character (see `BrainEngine.delete_character`)."""
+        _require_key(self.public, "delete_character()")
+        res = await self._request("DELETE", f"/v1/characters/{_character_id(character_id)}", idempotent=True)
+        return bool(res.get("deleted"))
 
     async def state(self, scope_id: str) -> dict[str, Any]:
         _require_key(self.public, "state()")
         return await self._request("GET", f"/v1/state/{_encode_scope_path(scope_id)}")
 
-    async def heartbeat(self, scope_id: str, *, commit_proactive_send: bool = False) -> dict[str, Any]:
+    async def heartbeat(
+        self,
+        scope_id: str,
+        *,
+        commit_proactive_send: bool = False,
+        character_id: str | None = None,
+        game_hour: float | None = None,
+    ) -> dict[str, Any]:
         """Evaluates the proactive-outreach policy (see `BrainEngine.heartbeat` for commit semantics)."""
         _require_key(self.public, "heartbeat()")
+        body = _heartbeat_body(commit_proactive_send, character_id, game_hour)
         return await self._request(
             "POST",
             f"/v1/heartbeat/{_encode_scope_path(scope_id)}",
-            json_body={"commit_proactive_send": bool(commit_proactive_send)},
+            json_body=body,
             idempotent=False,
         )
 

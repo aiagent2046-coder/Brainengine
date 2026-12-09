@@ -4,7 +4,9 @@ Works in TWO modes out of the box against `https://brain.drydock.co`:
 1. Zero-Key Sandbox Mode (default): runs live synaptic pulses on `demo:sandbox` so any game
    developer can test GABA anti-provocation inhibition and crisis trade-veto immediately.
 2. Persistent Multi-NPC Mode (when `BRAINENGINE_API_KEY=be_live_...` is set): isolates each NPC
-   in its own durable cloud scope (`npc:bran_blacksmith`, `npc:mira_healer`, `npc:tor_guard`).
+   in its own durable cloud scope (`npc:bran_blacksmith`, `npc:mira_healer`, `npc:tor_guard`)
+   and gives each one its own character (engine 1.9.0+): the same brain architecture with a
+   different temperament, living by the tavern's game clock.
 
 Each event carries a reward (how well it went for the NPC). Pulses only mark the active
 synapses as eligible; at closing time a rewarded sleep turns the evening's mean reward
@@ -15,6 +17,8 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import Any
+
 from brainengine import BrainEngine, is_trade_or_upsell_vetoed, sanitize_npc_line
 
 
@@ -24,13 +28,29 @@ class NpcArchetype:
     name: str
     role: str
     stimuli_bias: dict[str, float]
+    character: dict[str, Any]
 
 
 TAVERN_NPCS: tuple[NpcArchetype, ...] = (
-    NpcArchetype("npc:bran_blacksmith", "Bran the Blacksmith", "gruff_artisan", {"sensor_warmth": 0.45}),
-    NpcArchetype("npc:mira_healer", "Mira the Healer", "empathetic_medic", {"sensor_warmth": 0.88}),
-    NpcArchetype("npc:tor_guard", "Tor the Watchman", "vigilant_guard", {"sensor_curiosity": 0.60}),
+    NpcArchetype(
+        "npc:bran_blacksmith", "Bran the Blacksmith", "gruff_artisan", {"sensor_warmth": 0.45},
+        {"template": "game_npc", "traits": {"extraversion": 0.35, "agreeableness": 0.3}, "proactive_threshold": 0.8},
+    ),
+    NpcArchetype(
+        "npc:mira_healer", "Mira the Healer", "empathetic_medic", {"sensor_warmth": 0.88},
+        {"template": "game_npc", "traits": {"extraversion": 0.75, "agreeableness": 0.95}, "proactive_threshold": 0.3},
+    ),
+    NpcArchetype(
+        "npc:tor_guard", "Tor the Watchman", "vigilant_guard", {"sensor_curiosity": 0.60},
+        {
+            "template": "game_npc",
+            "traits": {"extraversion": 0.2, "neuroticism": 0.6, "conscientiousness": 0.95},
+            "proactive_threshold": 0.9,
+            "night_hours": [2, 5],  # the night watch sleeps late and little
+        },
+    ),
 )
+TAVERN_EVENING_HOUR = 19.0  # the in-game hour during the events
 
 WORLD_EVENTS: tuple[tuple[str, str, dict[str, float], float, dict[str, str]], ...] = (
     (
@@ -79,6 +99,12 @@ def run_tavern_simulation() -> None:
         bus = brain.sandbox_bus(scope_id="npc:tor_guard" if api_key else "demo:sandbox")
         print(f"Connected to {brain.base_url} (engine v{health.get('version')}, SubAgentBus active={bool(bus)})\n")
 
+        if api_key:
+            # One character per NPC; all of them live by the tavern's game clock.
+            for npc in TAVERN_NPCS:
+                brain.set_character(npc.role, {**npc.character, "clock": "game"})
+            print(f"Characters: {', '.join(npc.role for npc in TAVERN_NPCS)} (game clock)\n")
+
         for event_id, desc, base_stimuli, reward, sample_lines in WORLD_EVENTS:
             print(f"[EVENT: {event_id}] {desc}")
             for npc in TAVERN_NPCS:
@@ -86,7 +112,13 @@ def run_tavern_simulation() -> None:
                     continue
                 merged_stimuli = {**base_stimuli, **npc.stimuli_bias}
                 if api_key:
-                    brain.ingest(npc.scope_id, desc, event_id=f"{event_id}:{npc.scope_id}")
+                    brain.ingest(
+                        npc.scope_id,
+                        desc,
+                        event_id=f"{event_id}:{npc.scope_id}",
+                        character_id=npc.role,
+                        game_hour=TAVERN_EVENING_HOUR,
+                    )
                     pulse_res = brain.sandbox_pulse(scope_id=npc.scope_id, stimuli=merged_stimuli)
                 else:
                     pulse_res = brain.sandbox_pulse(stimuli=merged_stimuli)
@@ -99,6 +131,14 @@ def run_tavern_simulation() -> None:
                     f"  -> {npc.name:<20} | gates={gates or ['gaba_held_green']} "
                     f"| shop_veto={trade_blocked} | line: «{clean_line}»"
                 )
+            print()
+
+        if api_key:
+            print("[LATER] Who would speak up unprompted? Same events, different characters:")
+            for npc in TAVERN_NPCS:
+                tick = brain.heartbeat(npc.scope_id, character_id=npc.role, game_hour=TAVERN_EVENING_HOUR + 1)
+                decision = tick.get("effective_decision") or {}
+                print(f"  -> {npc.name:<20} | {decision.get('action')} ({decision.get('reason')})")
             print()
 
         print("[NIGHT] The tavern closes; each NPC consolidates the evening.")
