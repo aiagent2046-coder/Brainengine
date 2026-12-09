@@ -1,6 +1,14 @@
 """Official Python SDK for BrainEngine Cloud & Synaptic Neuro Studio (`https://brain.drydock.co`)."""
 
-from .client import DEFAULT_BASE_URL, REACTIONS, SANDBOX_SCOPE, AsyncBrainEngine, BrainEngine
+from .client import (
+    DEFAULT_BASE_URL,
+    INTENTION_STATUSES,
+    INTEREST_ACTIONS,
+    REACTIONS,
+    SANDBOX_SCOPE,
+    AsyncBrainEngine,
+    BrainEngine,
+)
 from .exceptions import (
     BrainAuthError,
     BrainConfigError,
@@ -28,6 +36,8 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "SANDBOX_SCOPE",
     "REACTIONS",
+    "INTEREST_ACTIONS",
+    "INTENTION_STATUSES",
     "BrainEngine",
     "AsyncBrainEngine",
     "BrainEngineError",

@@ -115,6 +115,30 @@ print(status["outreach_multiplier"], status["pending_outcomes"], status["last_au
 
 `heartbeat()` responses carry a `learning` block and `ingest()` responses carry `learning_outcome`. On older engines `learning_status()` returns an HTTP error.
 
+## Dialogue Products With Their Own LLM (engine 1.11.0+)
+
+If your bot already asks its own LLM how a message feels, send the whole appraisal and let the engine keep the rest: dialogue state, intentions, the character's own life.
+
+```python
+scope = "companion:42"
+brain.ingest(scope, text, event_id=f"tg:{update_id}", reaction="curiosity", intensity=0.8,
+             topic="moving to Lisbon", reflection="What keeps him there?", interest_action="open")
+
+reply = my_llm(...)                                        # your prompt, with brain.state(scope)["fast_state"]["for_llm"]
+if brain.reply(scope, f"reply:{update_id}", reply)["accepted"]:
+    send(reply)                                            # not accepted = it would repeat an unanswered question
+
+intention = brain.claim_intention(scope)                   # later, between conversations
+if intention:
+    summary = my_llm(f"Think over: {intention['topic']}")
+    brain.complete_intention(scope, intention["intention_id"], result={"summary": summary})
+
+brain.experience(scope, "warmth", intensity=0.6, reflection="My essay got accepted",
+                 mode_deltas={"aesthetic_drive": 0.15})    # the character's own life, no dialogue turn
+```
+
+`interest_action` is one of `keep`, `open`, `resolve`, `ignore`; `"open"` with `intensity` >= 0.6 plans an intention on `topic`. Messages the agent sends first go through `heartbeat()` as before, then `reply(..., is_proactive=True)`.
+
 ## Verifying `X-Brain-Signature` Webhooks
 
 ```python

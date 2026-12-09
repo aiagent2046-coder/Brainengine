@@ -160,6 +160,93 @@ def _intensity(value: Any) -> float:
     return number
 
 
+INTEREST_ACTIONS: tuple[str, ...] = ("keep", "open", "resolve", "ignore")
+INTENTION_STATUSES: tuple[str, ...] = ("completed", "failed", "declined", "cancelled")
+
+
+def _text(name: str, value: Any, max_len: int) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise BrainValidationError(422, f"{name} must be a non-empty string.")
+    if len(value) > max_len:
+        raise BrainValidationError(422, f"{name} must be at most {max_len} characters, got {len(value)}.")
+    return value
+
+
+def _appraisal_fields(
+    reaction: str | None,
+    *,
+    topic: str | None,
+    reflection: str | None,
+    interest_action: str | None,
+    source_quote: str | None,
+) -> dict[str, Any]:
+    """Your own appraisal of the event (engine 1.11.0+); every field needs a reaction."""
+    fields: dict[str, Any] = {}
+    if topic is not None:
+        fields["topic"] = _text("topic", topic, 120)
+    if reflection is not None:
+        fields["reflection"] = _text("reflection", reflection, 300)
+    if source_quote is not None:
+        fields["source_quote"] = _text("source_quote", source_quote, 300)
+    if interest_action is not None:
+        if interest_action not in INTEREST_ACTIONS:
+            raise BrainValidationError(
+                422, f"interest_action must be one of {', '.join(INTEREST_ACTIONS)}, got {interest_action!r}."
+            )
+        fields["interest_action"] = interest_action
+    if fields and reaction is None:
+        raise BrainValidationError(422, "topic, reflection, interest_action and source_quote require a reaction.")
+    return fields
+
+
+def _reply_body(reply_id: str, reply_text: str, is_proactive: bool, pause_hours: float | None) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "reply_id": _text("reply_id", reply_id, 200).strip(),
+        "reply_text": _text("reply_text", reply_text, 8000),
+        "is_proactive": bool(is_proactive),
+    }
+    if pause_hours is not None:
+        hours = _finite_number("pause_hours", pause_hours)
+        if not 0.0 < hours <= 168.0:
+            raise BrainValidationError(422, f"pause_hours must be within (0, 168], got {hours}.")
+        body["pause_hours"] = hours
+    return body
+
+
+def _experience_body(
+    reaction: str, intensity: float, reflection: str | None, mode_deltas: Mapping[str, float] | None
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"reaction": _reaction(reaction), "intensity": _intensity(intensity)}
+    if reflection is not None:
+        body["reflection"] = _text("reflection", reflection, 300)
+    if mode_deltas:
+        if len(mode_deltas) > 12:
+            raise BrainValidationError(422, f"mode_deltas takes at most 12 modes, got {len(mode_deltas)}.")
+        deltas: dict[str, float] = {}
+        for name, delta in mode_deltas.items():
+            number = _finite_number(f"mode_deltas[{name!r}]", delta)
+            if not -1.0 <= number <= 1.0:
+                raise BrainValidationError(422, f"mode_deltas[{name!r}] must be within [-1, 1], got {number}.")
+            deltas[str(name)] = number
+        body["mode_deltas"] = deltas
+    return body
+
+
+def _complete_body(
+    intention_id: str, status: str, result: Mapping[str, Any] | None, reason: str | None
+) -> dict[str, Any]:
+    if status not in INTENTION_STATUSES:
+        raise BrainValidationError(422, f"status must be one of {', '.join(INTENTION_STATUSES)}, got {status!r}.")
+    body: dict[str, Any] = {
+        "intention_id": _text("intention_id", intention_id, 64).strip(),
+        "status": status,
+        "result": dict(result or {}),
+    }
+    if reason is not None:
+        body["reason"] = _text("reason", reason, 200)
+    return body
+
+
 def _character_fields(character_id: str | None, game_hour: float | None) -> dict[str, Any]:
     """Optional ADR-0003 fields; absent when unused, so older engines see the old body."""
     fields: dict[str, Any] = {}
@@ -208,8 +295,17 @@ def _build_ingest_payload(
     environment_cue: str | None = None,
     character_id: str | None = None,
     game_hour: float | None = None,
+    topic: str | None = None,
+    reflection: str | None = None,
+    interest_action: str | None = None,
+    source_quote: str | None = None,
 ) -> dict[str, Any]:
     extra = _character_fields(character_id, game_hour)
+    extra.update(
+        _appraisal_fields(
+            reaction, topic=topic, reflection=reflection, interest_action=interest_action, source_quote=source_quote
+        )
+    )
     sc = scope_id.strip()
     txt = user_input.strip()
     if not sc or not txt:
@@ -328,6 +424,10 @@ class BrainEngine:
         environment_cue: str | None = None,
         character_id: str | None = None,
         game_hour: float | None = None,
+        topic: str | None = None,
+        reflection: str | None = None,
+        interest_action: str | None = None,
+        source_quote: str | None = None,
     ) -> dict[str, Any]:
         """Ingests a user message/event into an isolated scope.
 
@@ -336,6 +436,10 @@ class BrainEngine:
 
         The cloud does not interpret ``user_input``: only ``reaction`` (one of `REACTIONS`)
         with ``intensity`` in [0, 1] moves the mood. Without it the event counts as neutral.
+
+        Engine 1.11.0+: clients with their own LLM can pass the rest of their appraisal:
+        ``topic``, ``reflection``, ``source_quote`` and ``interest_action`` (`INTEREST_ACTIONS`);
+        ``"open"`` with ``intensity`` >= 0.6 makes the engine plan an intention on ``topic``.
 
         Engine 1.9.0+: ``character_id`` binds the scope to a character set with
         `set_character` (its temperament); ``game_hour`` in [0, 24) is the game world's
@@ -353,6 +457,10 @@ class BrainEngine:
             environment_cue=environment_cue,
             character_id=character_id,
             game_hour=game_hour,
+            topic=topic,
+            reflection=reflection,
+            interest_action=interest_action,
+            source_quote=source_quote,
         )
         return self._request("POST", "/v1/ingest", json_body=payload, idempotent=True)
 
@@ -428,6 +536,85 @@ class BrainEngine:
         _require_key(self.public, "sleep()")
         body = {"reward_signal": _reward(reward_signal)}
         return self._request("POST", f"/v1/sleep/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False)
+
+    # -- dialogue clients (engine 1.11.0+) --------------------------------------------------
+
+    def reply(
+        self,
+        scope_id: str,
+        reply_id: str,
+        reply_text: str,
+        *,
+        is_proactive: bool = False,
+        pause_hours: float | None = None,
+    ) -> dict[str, Any]:
+        """Records your agent's turn (a reply or a message it sends first).
+
+        Call it before sending: ``accepted`` is False with ``reason="repeated_question"`` when the
+        text asks again what is still waiting for an answer. Not retried automatically.
+        """
+        _require_key(self.public, "reply()")
+        body = _reply_body(reply_id, reply_text, is_proactive, pause_hours)
+        return self._request("POST", f"/v1/reply/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False)
+
+    def experience(
+        self,
+        scope_id: str,
+        reaction: str,
+        *,
+        intensity: float = 0.5,
+        reflection: str | None = None,
+        mode_deltas: Mapping[str, float] | None = None,
+    ) -> dict[str, Any]:
+        """An event in the character's own life (good news, a failure): mood and modes, no dialogue turn.
+
+        ``mode_deltas`` shifts up to 12 slow modes by [-1, 1] each. Not retried automatically.
+        """
+        _require_key(self.public, "experience()")
+        body = _experience_body(reaction, intensity, reflection, mode_deltas)
+        return self._request(
+            "POST", f"/v1/experience/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False
+        )
+
+    def intentions(self, scope_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
+        """The scope's intentions, newest first: what the agent planned to think over."""
+        _require_key(self.public, "intentions()")
+        res = self._request("GET", f"/v1/intentions/{_encode_scope_path(scope_id)}?limit={max(1, min(50, int(limit)))}")
+        return list(res.get("intentions", []))
+
+    def claim_intention(self, scope_id: str, *, run_ttl_minutes: int = 15) -> dict[str, Any] | None:
+        """Takes the next planned intention into work, or None. Finish it with `complete_intention`."""
+        _require_key(self.public, "claim_intention()")
+        res = self._request(
+            "POST",
+            f"/v1/intentions/claim/{_encode_scope_path(scope_id)}",
+            json_body={"run_ttl_minutes": max(1, min(120, int(run_ttl_minutes)))},
+            idempotent=False,
+        )
+        intention = res.get("intention")
+        return dict(intention) if intention else None
+
+    def complete_intention(
+        self,
+        scope_id: str,
+        intention_id: str,
+        *,
+        result: Mapping[str, Any] | None = None,
+        status: str = "completed",
+        reason: str | None = None,
+    ) -> bool:
+        """Closes an active intention of this scope. False if it is unknown, someone else's or already closed."""
+        _require_key(self.public, "complete_intention()")
+        body = _complete_body(intention_id, status, result, reason)
+        try:
+            self._request(
+                "POST", f"/v1/intentions/complete/{_encode_scope_path(scope_id)}", json_body=body, idempotent=True
+            )
+        except BrainHTTPError as exc:
+            if exc.status_code == 404:
+                return False
+            raise
+        return True
 
     def learning_status(self, scope_id: str) -> dict[str, Any]:
         """Returns the self-learning state of `scope_id` (engine 1.8.0+).
@@ -573,6 +760,10 @@ class AsyncBrainEngine:
         environment_cue: str | None = None,
         character_id: str | None = None,
         game_hour: float | None = None,
+        topic: str | None = None,
+        reflection: str | None = None,
+        interest_action: str | None = None,
+        source_quote: str | None = None,
     ) -> dict[str, Any]:
         """Ingests a user message/event into an isolated scope (see `BrainEngine.ingest`)."""
         _require_key(self.public, "ingest()")
@@ -587,6 +778,10 @@ class AsyncBrainEngine:
             environment_cue=environment_cue,
             character_id=character_id,
             game_hour=game_hour,
+            topic=topic,
+            reflection=reflection,
+            interest_action=interest_action,
+            source_quote=source_quote,
         )
         return await self._request("POST", "/v1/ingest", json_body=payload, idempotent=True)
 
@@ -643,6 +838,78 @@ class AsyncBrainEngine:
         return await self._request(
             "POST", f"/v1/sleep/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False
         )
+
+    # -- dialogue clients (engine 1.11.0+) --------------------------------------------------
+
+    async def reply(
+        self,
+        scope_id: str,
+        reply_id: str,
+        reply_text: str,
+        *,
+        is_proactive: bool = False,
+        pause_hours: float | None = None,
+    ) -> dict[str, Any]:
+        """Records your agent's turn (see `BrainEngine.reply`)."""
+        _require_key(self.public, "reply()")
+        body = _reply_body(reply_id, reply_text, is_proactive, pause_hours)
+        return await self._request("POST", f"/v1/reply/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False)
+
+    async def experience(
+        self,
+        scope_id: str,
+        reaction: str,
+        *,
+        intensity: float = 0.5,
+        reflection: str | None = None,
+        mode_deltas: Mapping[str, float] | None = None,
+    ) -> dict[str, Any]:
+        """An event in the character's own life (see `BrainEngine.experience`)."""
+        _require_key(self.public, "experience()")
+        body = _experience_body(reaction, intensity, reflection, mode_deltas)
+        return await self._request(
+            "POST", f"/v1/experience/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False
+        )
+
+    async def intentions(self, scope_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
+        """The scope's intentions, newest first: what the agent planned to think over."""
+        _require_key(self.public, "intentions()")
+        res = await self._request("GET", f"/v1/intentions/{_encode_scope_path(scope_id)}?limit={max(1, min(50, int(limit)))}")
+        return list(res.get("intentions", []))
+
+    async def claim_intention(self, scope_id: str, *, run_ttl_minutes: int = 15) -> dict[str, Any] | None:
+        """Takes the next planned intention into work, or None. Finish it with `complete_intention`."""
+        _require_key(self.public, "claim_intention()")
+        res = await self._request(
+            "POST",
+            f"/v1/intentions/claim/{_encode_scope_path(scope_id)}",
+            json_body={"run_ttl_minutes": max(1, min(120, int(run_ttl_minutes)))},
+            idempotent=False,
+        )
+        intention = res.get("intention")
+        return dict(intention) if intention else None
+
+    async def complete_intention(
+        self,
+        scope_id: str,
+        intention_id: str,
+        *,
+        result: Mapping[str, Any] | None = None,
+        status: str = "completed",
+        reason: str | None = None,
+    ) -> bool:
+        """Closes an active intention of this scope. False if it is unknown, someone else's or already closed."""
+        _require_key(self.public, "complete_intention()")
+        body = _complete_body(intention_id, status, result, reason)
+        try:
+            await self._request(
+                "POST", f"/v1/intentions/complete/{_encode_scope_path(scope_id)}", json_body=body, idempotent=True
+            )
+        except BrainHTTPError as exc:
+            if exc.status_code == 404:
+                return False
+            raise
+        return True
 
     async def learning_status(self, scope_id: str) -> dict[str, Any]:
         """Returns the self-learning state of `scope_id` (see `BrainEngine.learning_status`)."""
