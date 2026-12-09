@@ -2,6 +2,27 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.5.0] — 2026-12-09
+
+Requires BrainEngine 1.9.0+ for the new parameters; everything else works with older engines.
+
+### Added
+- **A character per NPC** (ADR-0003): `set_character(character_id, sheet)`, `get_character(character_id)` (returns `None` when missing) and `delete_character(character_id)` on `BrainEngine` and `AsyncBrainEngine`. Character ids are validated locally (1–160 characters of `[A-Za-z0-9_.:-]`).
+- `ingest()` and `heartbeat()` accept `character_id` (binds the scope to a character) and `game_hour` (the game world's hour in `[0, 24)` for characters with `"clock": "game"`). Both are validated locally and left out of the request body when unused, so older engines see the old request.
+- `NpcGateway(characters={npc_id: character_id}, game_clock=callable)`: every call carries the NPC's character and the game hour; `player_event`, `evaluate_bark` and `commit_bark` take an optional per-call `game_hour` (an invalid one is a `GatewayError` 400). `sync_characters(sheets)` uploads character sheets.
+- Unity: `BrainEngineNpcClient.GameHour` sends the in-game hour with every call; the reference backend gives the three tavern NPCs their own characters. The Python tavern demo does the same and shows that, after the same events, only the healer speaks up first.
+
+## [0.4.0] — 2026-12-09 (not published to PyPI; shipped in 0.5.0)
+
+### Added
+- `sleep(scope_id, *, reward_signal=0.0)` (sync and async) passes the reward to the engine's Hebbian sleep consolidation. Before, the SDK always sent an empty body, so the reward was 0 and no synapse weight could change. The reward must be a finite number within [-1, 1]; anything else raises `BrainValidationError` locally.
+- `learning_status(scope_id)` (sync and async) reads `GET /v1/learning/{scope_id}` (engine 1.8.0+): pending outcome rewards, recent outcomes, the last automatic sleep and the learned outreach multiplier.
+- README section "Self-Learning (Hebbian Sleep)".
+
+### Changed
+- `sleep()` now always sends `{"reward_signal": …}`. With the default 0.0 the engine behaves exactly as before.
+- Docs and examples no longer suggest that `reward_signal` on a plain `sandbox_pulse()` does anything: the engine uses it only for `action="sleep"`. The tavern demo now pulses during the evening and ends with a rewarded sleep per NPC.
+
 ## [0.3.1] — 2026-12-08
 
 ### Fixed

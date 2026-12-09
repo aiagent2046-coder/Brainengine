@@ -60,12 +60,43 @@ with BrainEngine(public=True) as public_brain:  # keyless: limited to the shared
     snap = public_brain.live_connectome("demo:sandbox")
     pulse = public_brain.sandbox_pulse(
         stimuli={"sensor_warmth": 0.9, "sensor_conflict": 0.95},
-        reward_signal=-0.8,
     )
     print("Opened gates:", pulse["pulse"]["opened_motor_gates"])
 ```
 
 A client without a key must be created with `public=True`; it can only touch `demo:sandbox` and raises `BrainConfigError` for anything else. A missing or blank key without `public=True` also raises `BrainConfigError` instead of silently switching to the public sandbox.
+
+## Self-Learning (Hebbian Sleep)
+
+Each scope learns from experience with a three-factor Hebbian rule: **activity × reward × dopamine**.
+
+1. **During the day**, `ingest()` and pulses fire neurons. Every plastic synapse that carried a spike gets an *eligibility trace*, which fades with an 18-hour half-life.
+2. **At sleep**, the reward is applied to the synapses that still have a trace. A positive reward strengthens them and a negative one weakens them. The 12 slow mode baselines also drift a little towards lived experience.
+
+```python
+brain.ingest("vip:guest_42", "Thanks, the late check-in saved my night!", reaction="warmth")
+night = brain.sleep("vip:guest_42", reward_signal=0.7)  # how well the day went, in [-1, 1]
+print(night["synapses_adjusted"], night["synapse_deltas"])
+```
+
+- With the default `reward_signal=0.0` the weights do not change: traces fade and the baselines drift, but nothing is learned. Pass the outcome you care about, for example from user ratings or conversions.
+- `reward_signal` must be within [-1, 1]. Values outside the range raise `BrainValidationError` locally instead of being clamped.
+- In `sandbox_pulse()`, `reward_signal` is used only with `action="sleep"`. A plain `"pulse"` just marks synapses as eligible.
+
+### Adaptive learning (engine 1.8.0+)
+
+When adaptive learning is enabled in the engine profile, the loop closes on its own and you do not call `sleep()` yourself:
+
+- The reply to a proactive message is scored. A fast warm reply earns up to +1, an irritated one down to −1, and silence for 12 h scores −0.4.
+- A heartbeat during the agent's quiet hours (23:00–07:00 by default) runs the sleep at most once every 20 h, using the mean reward collected since the last sleep. **Keep heartbeats running at night** or the agent never sleeps.
+- The learned outreach pathway scales the desire to write first by up to ±15%. Cooldown, the daily cap and quiet hours still apply.
+
+```python
+status = brain.learning_status("vip:guest_42")
+print(status["outreach_multiplier"], status["pending_outcomes"], status["last_auto_sleep_at"])
+```
+
+`heartbeat()` responses carry a `learning` block and `ingest()` responses carry `learning_outcome`. On older engines `learning_status()` returns an HTTP error.
 
 ## Verifying `X-Brain-Signature` Webhooks
 
@@ -99,6 +130,42 @@ BrainEngine keeps RPG guards, healers, and merchants in-character under player p
   python examples/game_npc_tavern.py
   ```
 - **Unity 2021+ / Unity 6 C# Component**: copy `examples/unity/BrainEngineNpcClient.cs` onto any NPC `GameObject` (`UnityWebRequest`, zero NuGet dependencies). It talks to **your game backend**, never to BrainEngine directly — see below.
+
+### A character per NPC (engine 1.9.0+)
+
+Every NPC runs on the same brain architecture but can have its own temperament. A **character** is a partial persona profile: Big Five `traits`, `proactive_threshold`, `night_hours`, prompts, mode baselines. Whatever a sheet leaves out comes from your tenant's `__default__` character, then from the engine. `"template": "game_npc"` starts a sheet from the game NPC pack.
+
+```python
+brain.set_character("stern_guard", {
+    "template": "game_npc",
+    "traits": {"extraversion": 0.2, "neuroticism": 0.6, "conscientiousness": 0.95},
+    "proactive_threshold": 0.9,
+    "clock": "game",            # night and sleep follow the game's clock, not the server's
+    "night_hours": [2, 5],
+})
+brain.ingest("npc:tor_guard", "Player slaps the guard", character_id="stern_guard", game_hour=21.5)
+brain.heartbeat("npc:tor_guard", character_id="stern_guard", game_hour=22)
+brain.get_character("stern_guard")      # sheet, revision and effective profile; None if missing
+brain.set_character("__default__", {"timezone": "Europe/Berlin"})  # your tenant-wide default
+```
+
+- `character_id` binds the scope to the character (once is enough; passing it again is cheap). Fifty guards can share one `stern_guard` sheet and still keep separate memories.
+- `game_hour` in `[0, 24)` is the game world's hour. With `"clock": "game"` the NPC's night comes from it; `"game_day_minutes": 24` makes the hour advance by itself between calls (one game day per 24 real minutes). Characters on the default wall clock ignore it.
+- Characters are private to your tenant and count towards your plan's scope quota.
+
+With `NpcGateway`, map NPCs to characters once and pass the game clock; every call then carries both:
+
+```python
+gateway = NpcGateway(
+    brain,
+    allowed_npcs={"bran_blacksmith", "mira_healer", "tor_guard"},
+    characters={"bran_blacksmith": "gruff_artisan", "mira_healer": "kind_healer", "tor_guard": "stern_guard"},
+    game_clock=lambda: world.hour,      # optional; a per-call game_hour wins
+)
+await gateway.sync_characters(CHARACTER_SHEETS)   # idempotent, e.g. at server start
+```
+
+In Unity set `npcClient.GameHour = () => DayNightCycle.Hour;` and the component sends the in-game hour with every call (see `examples/unity/game_backend.py` for three tavern characters).
 
 ### Never ship a `be_live_...` key in a game build
 

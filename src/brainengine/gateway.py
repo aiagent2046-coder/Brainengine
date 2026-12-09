@@ -19,11 +19,12 @@ import math
 import re
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .client import AsyncBrainEngine
+from .client import AsyncBrainEngine, _character_id, _game_hour
+from .exceptions import BrainValidationError
 from .npc import is_trade_or_upsell_vetoed
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
@@ -57,6 +58,12 @@ class NpcGateway:
             (`npc:<npc_id>:p:<player_id>`); when False all players share `npc:<npc_id>`.
         max_text_chars: longest player utterance/world event forwarded to the engine.
         rate_per_minute / burst: per-player token bucket applied to every call.
+        characters: NPC id -> character id (engine 1.9.0+). Each NPC then answers with its own
+            temperament; upload the sheets once with `sync_characters`. NPCs left out use the
+            tenant's default character.
+        game_clock: returns the game world's hour [0, 24); sent with every call so characters
+            with ``"clock": "game"`` sleep when it is night in the game. A per-call
+            ``game_hour`` (e.g. from the client) wins over it.
     """
 
     brain: AsyncBrainEngine
@@ -66,6 +73,8 @@ class NpcGateway:
     rate_per_minute: float = 30.0
     burst: int = 10
     clock: Callable[[], float] = time.monotonic
+    characters: Mapping[str, str] | None = None
+    game_clock: Callable[[], float] | None = None
     _allowed: frozenset[str] = field(init=False, repr=False)
     _buckets: dict[str, _Bucket] = field(init=False, repr=False, default_factory=dict)
 
@@ -82,6 +91,16 @@ class NpcGateway:
         rate = self.rate_per_minute
         if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not (math.isfinite(rate) and rate > 0):
             raise ValueError(f"rate_per_minute must be a finite number > 0, got {rate!r}.")
+        mapping = dict(self.characters or {})
+        unknown = sorted(set(mapping) - allowed)
+        if unknown:
+            raise ValueError(f"characters name NPCs outside allowed_npcs: {unknown}")
+        for npc_id, character_id in mapping.items():
+            try:
+                _character_id(character_id)
+            except BrainValidationError as exc:
+                raise ValueError(f"characters[{npc_id!r}]: {exc.detail}") from exc
+        self.characters = mapping
 
     # -- validation -------------------------------------------------------------------
 
@@ -123,7 +142,29 @@ class NpcGateway:
         # Namespaced by player and NPC so one client cannot replay or collide with another's events.
         return f"g:{npc_id}:{player_id}:{client_event_id}"
 
+    def _character_args(self, npc_id: str, game_hour: float | None) -> dict[str, Any]:
+        hour = game_hour if game_hour is not None else (self.game_clock() if self.game_clock else None)
+        args: dict[str, Any] = {}
+        if hour is not None:
+            try:
+                args["game_hour"] = _game_hour(hour)
+            except BrainValidationError as exc:
+                raise GatewayError(400, "Invalid game hour.") from exc
+        character_id = (self.characters or {}).get(npc_id)
+        if character_id is not None:
+            args["character_id"] = character_id
+        return args
+
     # -- operations ---------------------------------------------------------------------
+
+    async def sync_characters(self, sheets: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
+        """Uploads character sheets (character id -> sheet), e.g. once at server start.
+        Returns each character's revision."""
+        revisions: dict[str, int] = {}
+        for character_id, sheet in sheets.items():
+            res = await self.brain.set_character(character_id, sheet)
+            revisions[character_id] = int(res.get("rev", 0))
+        return revisions
 
     async def player_event(
         self,
@@ -133,9 +174,11 @@ class NpcGateway:
         *,
         environment_cue: str | None = None,
         client_event_id: str | None = None,
+        game_hour: float | None = None,
     ) -> dict[str, Any]:
         """Feeds a player interaction or world event into the NPC's memory."""
         scope = self._scope(player_id, npc_id)
+        character = self._character_args(npc_id, game_hour)
         cue = None
         if environment_cue is not None:
             cue = environment_cue.strip()[:64] or None
@@ -144,6 +187,7 @@ class NpcGateway:
             self._text(text),
             event_id=self._event_id(player_id, npc_id, client_event_id),
             environment_cue=cue,
+            **character,
         )
         pacing = res.get("response_pacing") or {}
         return {
@@ -153,10 +197,11 @@ class NpcGateway:
             "verbosity_hint": pacing.get("verbosity_hint"),
         }
 
-    async def evaluate_bark(self, player_id: str, npc_id: str) -> dict[str, Any]:
+    async def evaluate_bark(self, player_id: str, npc_id: str, *, game_hour: float | None = None) -> dict[str, Any]:
         """Asks whether the NPC should speak unprompted now. Evaluates only; commits nothing."""
         scope = self._scope(player_id, npc_id)
-        tick = await self.brain.heartbeat(scope, commit_proactive_send=False)
+        character = self._character_args(npc_id, game_hour)
+        tick = await self.brain.heartbeat(scope, commit_proactive_send=False, **character)
         decision = tick.get("effective_decision") or {}
         live = await self.brain.live_connectome(scope)
         return {
@@ -166,9 +211,10 @@ class NpcGateway:
             "trade_vetoed": is_trade_or_upsell_vetoed(live),
         }
 
-    async def commit_bark(self, player_id: str, npc_id: str) -> dict[str, Any]:
+    async def commit_bark(self, player_id: str, npc_id: str, *, game_hour: float | None = None) -> dict[str, Any]:
         """Call after the NPC actually played its bark: starts the cooldown in the engine."""
         scope = self._scope(player_id, npc_id)
-        tick = await self.brain.heartbeat(scope, commit_proactive_send=True)
+        character = self._character_args(npc_id, game_hour)
+        tick = await self.brain.heartbeat(scope, commit_proactive_send=True, **character)
         decision = tick.get("effective_decision") or {}
         return {"npc_id": npc_id, "committed": decision.get("action") == "message"}
