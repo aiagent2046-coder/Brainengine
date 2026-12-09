@@ -2,6 +2,15 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.5.1] — 2026-12-09
+
+The cloud does not read event text: only an explicit `reaction` moves the mood. 0.5.0 made it easy to miss that, and the game path could not send a reaction at all.
+
+- `REACTIONS`: the five reactions the engine understands (`curiosity`, `warmth`, `concern`, `frustration`, `neutral`). `ingest()` now checks `reaction` against them and `intensity` against [0, 1] locally and raises `BrainValidationError`; before, an unknown reaction reached the engine and was silently treated as neutral (BrainEngine 1.9.2+ rejects it with 422 too).
+- `NpcGateway.player_event(..., reaction=, intensity=)`; an invalid value is a `GatewayError` 400.
+- Unity: `SendWorldEventAsync(text, ..., reaction: "frustration", intensity: 0.8)`; `examples/unity/game_backend.py` forwards both.
+- The tavern demo and the README examples pass reactions.
+
 ## [0.5.0] — 2026-12-09
 
 Requires BrainEngine 1.9.0+ for the new parameters; everything else works with older engines.

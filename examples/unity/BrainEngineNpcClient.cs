@@ -23,6 +23,8 @@ namespace BrainEngine.Unity
         public string environment_cue;
         public string event_id;
         public float game_hour = -1f; // < 0: not set (JsonUtility cannot serialize null)
+        public string reaction;       // curiosity | warmth | concern | frustration | neutral
+        public float intensity = -1f; // [0, 1]; < 0: engine default
     }
 
     [Serializable]
@@ -85,12 +87,24 @@ namespace BrainEngine.Unity
         /// <summary>
         /// Feeds a player interaction or world event (brawl, provocation, trade offer) into the NPC memory.
         /// Pass a stable eventId (e.g. your interaction id) so retries are deduplicated.
+        /// The cloud does not read the text: <paramref name="reaction"/> (curiosity, warmth, concern,
+        /// frustration, neutral) and <paramref name="intensity"/> [0, 1] are what change the NPC's mood.
         /// </summary>
-        public Task<string> SendWorldEventAsync(string text, string environmentCue = "tavern_day", string eventId = null)
+        public Task<string> SendWorldEventAsync(
+            string text,
+            string environmentCue = "tavern_day",
+            string eventId = null,
+            string reaction = null,
+            float intensity = -1f)
         {
             var payload = new NpcEventRequest
             {
-                text = text, environment_cue = environmentCue, event_id = eventId, game_hour = CurrentGameHour()
+                text = text,
+                environment_cue = environmentCue,
+                event_id = eventId,
+                game_hour = CurrentGameHour(),
+                reaction = reaction,
+                intensity = intensity
             };
             return PostJsonAsync($"/npc/{Uri.EscapeDataString(npcId)}/events", JsonUtility.ToJson(payload));
         }

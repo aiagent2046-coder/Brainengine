@@ -141,6 +141,25 @@ def _game_hour(value: Any) -> float:
     return number
 
 
+# The cloud does not read event text: only an explicit reaction moves an NPC's mood.
+REACTIONS: tuple[str, ...] = ("curiosity", "warmth", "concern", "frustration", "neutral")
+
+
+def _reaction(value: Any) -> str:
+    """One of `REACTIONS`; the engine (1.9.2+) rejects anything else, older ones ignored it silently."""
+    if not isinstance(value, str) or value not in REACTIONS:
+        raise BrainValidationError(422, f"reaction must be one of {', '.join(REACTIONS)}, got {value!r}.")
+    return value
+
+
+def _intensity(value: Any) -> float:
+    """How strong the reaction is: a finite number within [0, 1]."""
+    number = _finite_number("intensity", value)
+    if not 0.0 <= number <= 1.0:
+        raise BrainValidationError(422, f"intensity must be within [0, 1], got {number}.")
+    return number
+
+
 def _character_fields(character_id: str | None, game_hour: float | None) -> dict[str, Any]:
     """Optional ADR-0003 fields; absent when unused, so older engines see the old body."""
     fields: dict[str, Any] = {}
@@ -202,9 +221,9 @@ def _build_ingest_payload(
         "user_input": txt,
     }
     if reaction is not None:
-        payload["reaction"] = reaction
+        payload["reaction"] = _reaction(reaction)
     if intensity is not None:
-        payload["intensity"] = _finite_number("intensity", intensity)
+        payload["intensity"] = _intensity(intensity)
     if detected_location is not None:
         payload["detected_location"] = detected_location
     if detected_timezone is not None:
@@ -314,6 +333,9 @@ class BrainEngine:
 
         Retries inside the SDK reuse the same ``event_id``. Pass a stable ``event_id``
         (e.g. your platform's message id) so your own retries are deduplicated too.
+
+        The cloud does not interpret ``user_input``: only ``reaction`` (one of `REACTIONS`)
+        with ``intensity`` in [0, 1] moves the mood. Without it the event counts as neutral.
 
         Engine 1.9.0+: ``character_id`` binds the scope to a character set with
         `set_character` (its temperament); ``game_hour`` in [0, 24) is the game world's

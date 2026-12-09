@@ -86,6 +86,13 @@ WORLD_EVENTS: tuple[tuple[str, str, dict[str, float], float, dict[str, str]], ..
     ),
 )
 
+# The cloud does not read event text: the game says how each event feels (see brainengine.REACTIONS).
+EVENT_REACTIONS: dict[str, tuple[str, float]] = {
+    "evt_player_enter": ("curiosity", 0.6),
+    "evt_fight_breaks_out": ("concern", 0.85),
+    "evt_player_provocation": ("frustration", 0.7),
+}
+
 
 def run_tavern_simulation() -> None:
     api_key = os.getenv("BRAINENGINE_API_KEY", "").strip()
@@ -112,10 +119,13 @@ def run_tavern_simulation() -> None:
                     continue
                 merged_stimuli = {**base_stimuli, **npc.stimuli_bias}
                 if api_key:
+                    reaction, intensity = EVENT_REACTIONS[event_id]
                     brain.ingest(
                         npc.scope_id,
                         desc,
                         event_id=f"{event_id}:{npc.scope_id}",
+                        reaction=reaction,
+                        intensity=intensity,
                         character_id=npc.role,
                         game_hour=TAVERN_EVENING_HOUR,
                     )

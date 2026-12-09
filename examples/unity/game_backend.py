@@ -93,6 +93,10 @@ class EventIn(BaseModel):
     event_id: str | None = None
     # The game world's hour [0, 24); Unity's JsonUtility cannot send null, so < 0 means "not set".
     game_hour: float = -1.0
+    # How the event feels to the NPC (brainengine.REACTIONS); the cloud does not read `text`.
+    # JsonUtility sends "" for a null string and -1 for an unset intensity.
+    reaction: str = ""
+    intensity: float = -1.0
 
 
 class BarkIn(BaseModel):
@@ -121,6 +125,8 @@ async def npc_event(npc_id: str, body: EventIn, player: str = Depends(current_pl
             environment_cue=body.environment_cue,
             client_event_id=body.event_id,
             game_hour=_hour(body.game_hour),
+            reaction=body.reaction or None,
+            intensity=body.intensity if body.intensity >= 0 else None,
         )
     except GatewayError as exc:
         raise _fail(exc) from exc

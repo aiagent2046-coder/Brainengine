@@ -19,7 +19,8 @@ pip install brainengine-sdk
 from brainengine import BrainEngine
 
 brain = BrainEngine(api_key="be_live_...")  # or export BRAINENGINE_API_KEY
-brain.ingest("vip:guest_42", "Flight landed late, exhausted.", detected_timezone="Europe/London")
+brain.ingest("vip:guest_42", "Flight landed late, exhausted.", reaction="concern", intensity=0.7,
+             detected_timezone="Europe/London")
 tick = brain.heartbeat("vip:guest_42")  # evaluate only; nothing is committed
 if tick["effective_decision"]["action"] == "message":
     send_my_message(...)  # your delivery
@@ -27,6 +28,20 @@ if tick["effective_decision"]["action"] == "message":
 ```
 
 `heartbeat()` only evaluates by default. Commit (`commit_proactive_send=True`) when you actually deliver the message: a commit starts the cooldown and counts toward the daily limit.
+
+### How events change the mood
+
+BrainEngine Cloud does **not** read the event text: it is stored as context, and the mood moves only by the `reaction` you pass. Your app or game knows what happened, so it says how it feels:
+
+| `reaction` | Use it for | Moves the mood towards |
+| :--- | :--- | :--- |
+| `warmth` | thanks, gifts, help, a kind word | happiness up; loneliness, anxiety and irritation down |
+| `frustration` | insults, attacks, theft, a broken promise | irritation and anxiety up, happiness down |
+| `concern` | danger, bad news, someone hurt | anxiety up |
+| `curiosity` | news, a question, a stranger, a new place | curiosity and energy up |
+| `neutral` | small talk, routine (the default) | almost nothing |
+
+`intensity` in [0, 1] scales the effect (default 0.6). Both are checked locally: an unknown reaction raises `BrainValidationError` instead of silently counting as neutral. `brainengine.REACTIONS` lists them.
 
 Open https://brain.drydock.co/neuro-studio, paste your `be_live_...` key and `vip:guest_42`, and watch the 9-neuron connectome and 5 neurotransmitters (`DA`, `NE`, `5HT`, `OX`, `GABA`) react in real time with zero PII stored in telemetry.
 
@@ -143,7 +158,8 @@ brain.set_character("stern_guard", {
     "clock": "game",            # night and sleep follow the game's clock, not the server's
     "night_hours": [2, 5],
 })
-brain.ingest("npc:tor_guard", "Player slaps the guard", character_id="stern_guard", game_hour=21.5)
+brain.ingest("npc:tor_guard", "Player slaps the guard", reaction="frustration", intensity=0.8,
+             character_id="stern_guard", game_hour=21.5)
 brain.heartbeat("npc:tor_guard", character_id="stern_guard", game_hour=22)
 brain.get_character("stern_guard")      # sheet, revision and effective profile; None if missing
 brain.set_character("__default__", {"timezone": "Europe/Berlin"})  # your tenant-wide default
@@ -181,7 +197,8 @@ from brainengine import AsyncBrainEngine, NpcGateway
 brain = AsyncBrainEngine(api_key=os.environ["BRAINENGINE_API_KEY"])  # server environment only
 gateway = NpcGateway(brain, allowed_npcs={"bran_blacksmith", "mira_healer", "tor_guard"})
 
-await gateway.player_event(player_id, "tor_guard", "Player slaps the guard", client_event_id="int_8812")
+await gateway.player_event(player_id, "tor_guard", "Player slaps the guard",
+                           reaction="frustration", intensity=0.8, client_event_id="int_8812")
 decision = await gateway.evaluate_bark(player_id, "tor_guard")   # evaluates only
 if decision["should_bark"]:
     ...  # play the bark
