@@ -7,6 +7,8 @@ Give any AI companion, concierge, support bot, or game NPC biological **GABA ant
 - **Live Synaptic Neuro Studio (Zero-PII 60 FPS Connectome)**: https://brain.drydock.co/neuro-studio
 - **API Key Vault (Claim / Rotate `be_live_...` Key)**: https://brain.drydock.co/brainengine/claim
 
+**New to BrainEngine in games?** Start with [A living NPC in 30 minutes](docs/npc-in-30-minutes.md): Python, your backend and Unity, step by step.
+
 ## Installation
 
 ```bash
