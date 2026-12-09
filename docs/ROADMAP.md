@@ -25,6 +25,12 @@
 | 7 | Бот: `record_dialogue_feedback` нигде не вызывается, награда всегда запасная +0.25 | kristina-revolutionary | Нет |
 | 8 | Бот: `REACTION_STIMULI_MAP` ссылается на несуществующие `sensor_tension` и `sensor_fatigue` | kristina-revolutionary | Нет |
 
+## Запуск для разработчиков игр (предложено 2026-12-09)
+Объём MVP: [specs/game-dev-launch.md](specs/game-dev-launch.md). Must: своя персона у тенанта,
+игровое время, отдельное хранилище облака, честный пак `game_npc`, проверенный путь
+Unity → `NpcGateway` → облако (SDK 0.4.0), ручной онбординг пилота, алерты и нагрузочный тест.
+Цель: 3 студии с живой интеграцией за 4 недели, одна оплата starter.
+
 ## Сейчас
 
 ### Этап 0. PR20 → brain-core 1.8.0 (флаг выключен)
