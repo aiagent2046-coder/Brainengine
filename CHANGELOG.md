@@ -2,6 +2,16 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.6.0] — 2026-12-10
+
+For dialogue products with their own LLM (companions, concierges, support agents). Requires BrainEngine 1.11.0+ for the new calls; everything else works with older engines.
+
+- `ingest()` takes the rest of your appraisal with the `reaction`: `topic`, `reflection`, `source_quote` and `interest_action` (`INTEREST_ACTIONS`). `"open"` with `intensity` >= 0.6 makes the engine plan an intention on the topic.
+- `reply()` records your agent's turn; `accepted` is False when it would ask again what is still unanswered.
+- `experience()` applies an event in the character's own life: a reaction plus shifts of up to 12 slow modes, without a dialogue turn.
+- `intentions()`, `claim_intention()`, `complete_intention()`: work off what the agent planned to think over. Completing someone else's or an already closed intention returns False.
+- `reply()`, `experience()` and `claim_intention()` are not retried automatically. All values are checked locally (`BrainValidationError`).
+
 ## [0.5.1] — 2026-12-09
 
 The cloud does not read event text: only an explicit `reaction` moves the mood. 0.5.0 made it easy to miss that, and the game path could not send a reaction at all.
