@@ -139,6 +139,8 @@ brain.experience(scope, "warmth", intensity=0.6, reflection="My essay got accept
 
 `interest_action` is one of `keep`, `open`, `resolve`, `ignore`; `"open"` with `intensity` >= 0.6 plans an intention on `topic`. Messages the agent sends first go through `heartbeat()` as before, then `reply(..., is_proactive=True)`.
 
+For a message your app decides on itself (a reminder of the user's exam), check `heartbeat(scope)["silence_reason"]` (empty means it will not disturb), then take `claim_proactive_slot(scope)`: it shares the daily cap and cooldown with the agent's own first messages.
+
 ## Verifying `X-Brain-Signature` Webhooks
 
 ```python

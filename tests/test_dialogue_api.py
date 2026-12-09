@@ -35,6 +35,8 @@ class _Cloud:
             return httpx.Response(self.reply_status, json={"accepted": True, "reason": "recorded"})
         if path.startswith("/v1/experience/"):
             return httpx.Response(200, json={"modes_changed": ["aesthetic_drive"]})
+        if path.startswith("/v1/proactive/claim/"):
+            return httpx.Response(200, json={"scope_id": "u:1", "claimed": True, "reason": "claimed"})
         if path.startswith("/v1/intentions/claim/"):
             first, self.claimed = not self.claimed, True
             return httpx.Response(200, json={"intention": INTENTION if first else None})
@@ -109,6 +111,23 @@ class ReplyAndExperienceTests(unittest.TestCase):
         with _sync(cloud, max_retries=3) as brain, self.assertRaises(BrainHTTPError):
             brain.reply("u:1", "r1", "Привет")
         self.assertEqual(len(cloud.requests), 1)
+
+
+class ProactiveSlotTests(unittest.TestCase):
+    def test_claim_slot_sends_the_intention_and_checks_it(self) -> None:
+        cloud = _Cloud()
+        with _sync(cloud) as brain:
+            self.assertTrue(brain.claim_proactive_slot("u:1", intention="exam")["claimed"])
+            with self.assertRaises(BrainValidationError):
+                brain.claim_proactive_slot("u:1", intention="")
+
+        async def go() -> None:
+            async with AsyncBrainEngine(api_key="be_live_k", transport=httpx.MockTransport(cloud)) as brain:
+                self.assertEqual((await brain.claim_proactive_slot("u:1"))["reason"], "claimed")
+
+        asyncio.run(go())
+        self.assertEqual(cloud.requests[0].url.path, "/v1/proactive/claim/u:1")
+        self.assertEqual(cloud.body("/v1/proactive/claim/"), {"intention": "event"})
 
 
 class IntentionTests(unittest.TestCase):
