@@ -115,6 +115,9 @@
 - [x] На время тени движок пишет в **отдельную** БД (`kristina_engine.db`).
 
 ### Фаза 4. Тень на проде (5–7 дней) — включена 2026-12-09 03:51 UTC (`KRISTINA_BRAIN_BACKEND=shadow` в `.env`)
+- [x] Точность тени: каждая реальная отправка фиксируется в движке (`record_external_proactive`,
+      brain-core v1.8.1; бот [#123](https://github.com/donjonson-hash/kristina-revolutionary/pull/123)).
+- [x] Отчёт: `sudo -u kristina venv/bin/python scripts/brain_shadow_report.py [--since-hours N] [--json]`.
 - [ ] Движок получает те же сообщения и heartbeat, что и старый мозг. Решения
       движка пишутся в телеметрию и не исполняются.
 - [ ] Сравнение: совпадение решений «писать/молчать», траектории эмоций по
