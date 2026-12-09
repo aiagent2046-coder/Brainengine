@@ -1,6 +1,6 @@
 # План реализации: характер на персонажа (ADR-0003)
 
-Статус: **утверждено, в работе** (A–E смержены, тег v1.9.0 и прод — 2026-12-09; F — SDK 0.5.0 на ревью). Дата: 2026-12-09. Репозиторий: `kristina-brain-core` (ядро) и `brainengine-sdk`.
+Статус: **утверждено, в работе** (A–E смержены, тег v1.9.0 и прод — 2026-12-09; F — SDK 0.5.0 в PyPI). Дата: 2026-12-09. Репозиторий: `kristina-brain-core` (ядро) и `brainengine-sdk`.
 
 ## Что показала разведка кода
 - Профиль читается примерно в 65 местах: `engine.py` 44, `emotions.py` 11, `appraisal.py` 5, `control_plane` 2, `multitenant_store` 1.
@@ -53,7 +53,7 @@
 | C ✅ [#28](https://github.com/donjonson-hash/kristina-brain-core/pull/28) | **API облака** | `/v1/characters`, характер тенанта по умолчанию, маршруты шлюза, лимит на число персонажей по тарифу | M, ~2 дня | студия задаёт характеры через HTTP |
 | D ✅ [#29](https://github.com/donjonson-hash/kristina-brain-core/pull/29) | **Игровое время** | `clock`, `game_hour` | S, ~1 день | ночь у NPC наступает по игре |
 | E ✅ [#30](https://github.com/donjonson-hash/kristina-brain-core/pull/30), v1.9.0 | **Нейтральное ядро, релиз 1.9.0** | нейтральный профиль по умолчанию; профиль Кристины переезжает в бота (`brain_adapter`), companion передаёт свой явно; паки остаются как шаблоны | S–M, 1–2 дня | облако и песочница без Кристины |
-| F | **SDK 0.5.0** | методы персонажей, `character_id`, `game_hour`, обновлённый `NpcGateway` и таверна | M, ~2 дня | Unity и Python: разные NPC за 30 минут |
+| F ✅ [Brainengine#6](https://github.com/aiagent2046-coder/Brainengine/pull/6), PyPI 0.5.0 | **SDK 0.5.0** | методы персонажей, `character_id`, `game_hour`, обновлённый `NpcGateway` и таверна | M, ~2 дня | Unity и Python: разные NPC за 30 минут |
 
 Итого около 10–13 рабочих дней. Это укладывается в оценку этапа 1 из ADR-0003.
 
