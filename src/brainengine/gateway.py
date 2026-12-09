@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .client import AsyncBrainEngine, _character_id, _game_hour
+from .client import AsyncBrainEngine, _character_id, _game_hour, _intensity, _reaction
 from .exceptions import BrainValidationError
 from .npc import is_trade_or_upsell_vetoed
 
@@ -175,10 +175,25 @@ class NpcGateway:
         environment_cue: str | None = None,
         client_event_id: str | None = None,
         game_hour: float | None = None,
+        reaction: str | None = None,
+        intensity: float | None = None,
     ) -> dict[str, Any]:
-        """Feeds a player interaction or world event into the NPC's memory."""
+        """Feeds a player interaction or world event into the NPC's memory.
+
+        ``reaction`` (one of `REACTIONS`) and ``intensity`` in [0, 1] are what move the NPC's
+        mood: the cloud does not read ``text``. Map your game events to them, e.g. an attack
+        to ``"frustration"``, a gift to ``"warmth"``. Without a reaction the event is neutral.
+        """
         scope = self._scope(player_id, npc_id)
         character = self._character_args(npc_id, game_hour)
+        feeling: dict[str, Any] = {}
+        try:
+            if reaction is not None:
+                feeling["reaction"] = _reaction(reaction)
+            if intensity is not None:
+                feeling["intensity"] = _intensity(intensity)
+        except BrainValidationError as exc:
+            raise GatewayError(400, exc.detail) from exc
         cue = None
         if environment_cue is not None:
             cue = environment_cue.strip()[:64] or None
@@ -187,6 +202,7 @@ class NpcGateway:
             self._text(text),
             event_id=self._event_id(player_id, npc_id, client_event_id),
             environment_cue=cue,
+            **feeling,
             **character,
         )
         pacing = res.get("response_pacing") or {}
