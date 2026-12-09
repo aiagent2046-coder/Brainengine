@@ -2,6 +2,11 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.6.1] — 2026-12-10
+
+- `claim_proactive_slot(scope_id, intention="event")`: a slot for a message you decided to send yourself, such as a reminder of the user's event. No impulse check; waiting for an answer, a requested pause, the daily cap and the cooldown apply. Requires BrainEngine 1.11.1+.
+- `heartbeat()` responses from BrainEngine 1.11.1+ carry `silence_reason` (`user_requested_space`, `quiet_hours`, `counterparty_quiet_hours`, `wants_space` or `""`): whether an unsolicited message would disturb now.
+
 ## [0.6.0] — 2026-12-10
 
 For dialogue products with their own LLM (companions, concierges, support agents). Requires BrainEngine 1.11.0+ for the new calls; everything else works with older engines.

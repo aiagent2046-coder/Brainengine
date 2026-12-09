@@ -576,6 +576,19 @@ class BrainEngine:
             "POST", f"/v1/experience/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False
         )
 
+    def claim_proactive_slot(self, scope_id: str, *, intention: str = "event") -> dict[str, Any]:
+        """A slot for a message you decided to send yourself, e.g. a reminder of the user's event (engine 1.11.1+).
+
+        No impulse check, but the shared rules apply: not while waiting for an answer or during a
+        requested pause, the daily cap and the cooldown. Check ``heartbeat()["silence_reason"]``
+        first for night and distance. Returns ``claimed`` and ``reason``. Not retried automatically.
+        """
+        _require_key(self.public, "claim_proactive_slot()")
+        body = {"intention": _text("intention", intention, 32).strip()}
+        return self._request(
+            "POST", f"/v1/proactive/claim/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False
+        )
+
     def intentions(self, scope_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
         """The scope's intentions, newest first: what the agent planned to think over."""
         _require_key(self.public, "intentions()")
@@ -869,6 +882,14 @@ class AsyncBrainEngine:
         body = _experience_body(reaction, intensity, reflection, mode_deltas)
         return await self._request(
             "POST", f"/v1/experience/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False
+        )
+
+    async def claim_proactive_slot(self, scope_id: str, *, intention: str = "event") -> dict[str, Any]:
+        """A slot for a message you decided to send yourself (see `BrainEngine.claim_proactive_slot`)."""
+        _require_key(self.public, "claim_proactive_slot()")
+        body = {"intention": _text("intention", intention, 32).strip()}
+        return await self._request(
+            "POST", f"/v1/proactive/claim/{_encode_scope_path(scope_id)}", json_body=body, idempotent=False
         )
 
     async def intentions(self, scope_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
