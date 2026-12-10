@@ -100,7 +100,7 @@ namespace BrainEngine.Unity
             string counter = CounterFor(seen.top_action);
             bool wantsCounter = counter != null && (seen.zone == "counter"
                 || (seen.zone == "mixed" && UnityEngine.Random.value < 0.5f));
-            if (wantsCounter && CounterShare() < maxCounterShare)
+            if (wantsCounter && CounterAllowed())
             {
                 _committedMove = counter;
                 _committedUntil = Time.time + counterCommitSeconds;
@@ -117,12 +117,17 @@ namespace BrainEngine.Unity
             return move;
         }
 
-        private float CounterShare()
+        // A counter is allowed if, counting it, the last shareWindow moves hold at most
+        // maxCounterShare * shareWindow counters (the same rule the cloud's CounterPolicy uses).
+        private bool CounterAllowed()
         {
-            if (_recentCounters.Count == 0) return 0f;
-            int n = 0;
-            foreach (bool c in _recentCounters) if (c) n++;
-            return (float)n / _recentCounters.Count;
+            bool[] recent = _recentCounters.ToArray();
+            int counters = 1; // this one
+            for (int i = Math.Max(0, recent.Length - (shareWindow - 1)); i < recent.Length; i++)
+            {
+                if (recent[i]) counters++;
+            }
+            return counters <= maxCounterShare * shareWindow + 1e-6f;
         }
 
         private string CounterFor(string playerMove)
