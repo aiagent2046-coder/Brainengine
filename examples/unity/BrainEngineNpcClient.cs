@@ -34,6 +34,29 @@ namespace BrainEngine.Unity
     }
 
     [Serializable]
+    public class PlayerDecisionRequest
+    {
+        public string action;
+        public string[] features; // "name=value" pairs (JsonUtility cannot serialize dictionaries)
+    }
+
+    [Serializable]
+    public class PlayerForecastRequest
+    {
+        public string[] features;
+    }
+
+    /// <summary>The player's likely next move (engine 1.13.0+).</summary>
+    [Serializable]
+    public class PlayerForecast
+    {
+        public string schema;
+        public string top_action;
+        public float top_probability;
+        public string zone; // "counter" | "mixed" | "default"
+    }
+
+    [Serializable]
     public class NpcBarkDecision
     {
         public string npc_id;
@@ -124,6 +147,27 @@ namespace BrainEngine.Unity
         public Task<string> CommitBarkAsync()
         {
             return PostJsonAsync($"/npc/{Uri.EscapeDataString(npcId)}/bark/commit", BarkBody());
+        }
+
+        /// <summary>
+        /// Reports a move the player actually made, in the order it happened. The backend buffers
+        /// moves and sends them in batches, so calling this on every player action is cheap.
+        /// </summary>
+        public Task<string> RecordDecisionAsync(string schema, string action, params string[] features)
+        {
+            var payload = new PlayerDecisionRequest { action = action, features = features ?? Array.Empty<string>() };
+            return PostJsonAsync($"/forecast/{Uri.EscapeDataString(schema)}/decision", JsonUtility.ToJson(payload));
+        }
+
+        /// <summary>
+        /// Asks for the player's likely next move and the bot's zone: "counter" (commit to your counter
+        /// of top_action), "mixed" (hedge) or "default". Rate-limited per player on the backend.
+        /// </summary>
+        public async Task<PlayerForecast> ForecastNextAsync(string schema, params string[] features)
+        {
+            var payload = new PlayerForecastRequest { features = features ?? Array.Empty<string>() };
+            string json = await PostJsonAsync($"/forecast/{Uri.EscapeDataString(schema)}/next", JsonUtility.ToJson(payload));
+            return JsonUtility.FromJson<PlayerForecast>(json);
         }
 
         private float CurrentGameHour()

@@ -330,6 +330,99 @@ def _build_ingest_payload(
     return payload
 
 
+# -- player forecast (engine 1.13.0+, ADR-0007) ---------------------------------------------
+
+_SCHEMA_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+FORECAST_MAX_OBSERVATIONS = 500
+FORECAST_MAX_PREDICTIONS = 100
+
+
+def _schema_name(value: Any) -> str:
+    name = value.strip() if isinstance(value, str) else ""
+    if not _SCHEMA_NAME_RE.match(name):
+        raise BrainValidationError(422, f"forecast schema name must be 1-40 characters of [a-z0-9_-], got {value!r}.")
+    return name
+
+
+def _player(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > 128 or not value.isprintable():
+        raise BrainValidationError(422, f"player_id must be 1-128 printable characters, got {value!r}.")
+    return value
+
+
+def _forecast_features(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or len(value) > 8:
+        raise BrainValidationError(422, "features must be a mapping of at most 8 names to str, int or bool.")
+    out: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not isinstance(item, (str, int, bool)):
+            raise BrainValidationError(422, f"feature {key!r} must map a str name to a str, int or bool value.")
+        out[key] = item
+    return out
+
+
+def _forecast_step_body(observations: Any, predict: Any) -> dict[str, Any]:
+    obs_list = list(observations or ())
+    req_list = list(predict or ())
+    if len(obs_list) > FORECAST_MAX_OBSERVATIONS:
+        raise BrainValidationError(422, f"at most {FORECAST_MAX_OBSERVATIONS} observations per call.")
+    if len(req_list) > FORECAST_MAX_PREDICTIONS:
+        raise BrainValidationError(422, f"at most {FORECAST_MAX_PREDICTIONS} forecasts per call.")
+    body_obs = []
+    for item in obs_list:
+        if not isinstance(item, Mapping):
+            raise BrainValidationError(422, "each observation must be a mapping with player_id and action.")
+        action = item.get("action")
+        if not isinstance(action, str) or not action:
+            raise BrainValidationError(422, "each observation needs a non-empty action.")
+        entry: dict[str, Any] = {"player_id": _player(item.get("player_id")), "action": action}
+        feats = _forecast_features(item.get("features"))
+        if feats is not None:
+            entry["features"] = feats
+        body_obs.append(entry)
+    body_req = []
+    for item in req_list:
+        if not isinstance(item, Mapping):
+            raise BrainValidationError(422, "each forecast request must be a mapping with player_id.")
+        req: dict[str, Any] = {"player_id": _player(item.get("player_id"))}
+        feats = _forecast_features(item.get("features"))
+        if feats is not None:
+            req["features"] = feats
+        body_req.append(req)
+    return {"observations": body_obs, "predict": body_req}
+
+
+def _forecast_schema_body(
+    version: int,
+    actions: Any,
+    features: Mapping[str, Any] | None,
+    action_renames: Mapping[str, str] | None,
+    value_renames: Mapping[str, Mapping[str, str]] | None,
+) -> dict[str, Any]:
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise BrainValidationError(422, "version must be an integer >= 1.")
+    acts = list(actions or ())
+    if len(acts) < 2 or not all(isinstance(a, str) and a for a in acts):
+        raise BrainValidationError(422, "a forecast schema needs at least two action names.")
+    feats: dict[str, list[str]] = {}
+    for name, values in (features or {}).items():
+        vals = [values] if isinstance(values, str) else list(values)
+        if not isinstance(name, str) or not vals or not all(isinstance(v, str) for v in vals):
+            raise BrainValidationError(422, f"feature {name!r} needs a list of string values.")
+        feats[name] = vals
+    body: dict[str, Any] = {"version": version, "actions": acts, "features": feats}
+    migration: dict[str, Any] = {}
+    if action_renames:
+        migration["action_renames"] = dict(action_renames)
+    if value_renames:
+        migration["value_renames"] = {k: dict(v) for k, v in value_renames.items()}
+    if migration:
+        body["migration"] = migration
+    return body
+
+
 def _build_bus_body(public: bool, scope_id: str, extra: dict[str, Any] | None) -> dict[str, Any]:
     body: dict[str, Any] = dict(extra or {})
     body["scope_id"] = scope_id  # `extra` must not silently retarget the request to another scope
@@ -628,6 +721,78 @@ class BrainEngine:
                 return False
             raise
         return True
+
+    # -- player forecast (engine 1.13.0+) -------------------------------------------------
+
+    def define_forecast_schema(
+        self,
+        name: str,
+        *,
+        version: int,
+        actions: list[str] | tuple[str, ...],
+        features: Mapping[str, list[str] | tuple[str, ...]] | None = None,
+        action_renames: Mapping[str, str] | None = None,
+        value_renames: Mapping[str, Mapping[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """Registers a forecast schema or publishes its next version (engine 1.13.0+).
+
+        A schema lists the decisions a player can make (``actions``) and the categorical
+        game context you send (``features``: name -> allowed values). Published versions
+        never change: the same version with the same content is a no-op, with different
+        content a 409. Version ``n + 1`` may rename actions and values; learned habits are
+        carried over where that is exact, and the response's ``migration`` says what was
+        reset. Send only features that drive the player's choice: each extra one splits
+        the data.
+        """
+        _require_key(self.public, "define_forecast_schema()")
+        body = _forecast_schema_body(version, actions, features, action_renames, value_renames)
+        return self._request("PUT", f"/v1/forecast/schemas/{_schema_name(name)}", json_body=body, idempotent=True)
+
+    def get_forecast_schema(self, name: str) -> dict[str, Any] | None:
+        """The current version of a forecast schema and its version list, or None."""
+        _require_key(self.public, "get_forecast_schema()")
+        try:
+            return self._request("GET", f"/v1/forecast/schemas/{_schema_name(name)}")
+        except BrainHTTPError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+
+    def forecast_step(
+        self,
+        name: str,
+        *,
+        observations: Any = (),
+        predict: Any = (),
+    ) -> dict[str, Any]:
+        """One combined call: player decisions observed since the last call, then forecasts.
+
+        ``observations``: up to 500 ``{"player_id", "action", "features"}`` in the order
+        they happened. ``predict``: up to 100 ``{"player_id", "features"}``. Each forecast
+        comes back with ``probabilities``, ``top_action`` and the bot's ``zone``:
+        ``"counter"`` (commit to your counter of ``top_action``), ``"mixed"`` (hedge) or
+        ``"default"``. The next observed decision of that player tells the engine whether
+        the call was right. Batch decisions (e.g. every few seconds) instead of one call
+        per action: every call is one tick. Not retried automatically, so a lost response
+        never applies the same decisions twice.
+        """
+        _require_key(self.public, "forecast_step()")
+        body = _forecast_step_body(observations, predict)
+        return self._request("POST", f"/v1/forecast/step/{_schema_name(name)}", json_body=body, idempotent=False)
+
+    def forget_players(self, name: str, player_ids: list[str] | tuple[str, ...]) -> int:
+        """Deletes everything the forecast stores about these players; returns how many existed."""
+        _require_key(self.public, "forget_players()")
+        ids = [_player(p) for p in player_ids]
+        if not ids or len(ids) > FORECAST_MAX_PREDICTIONS:
+            raise BrainValidationError(422, f"pass 1-{FORECAST_MAX_PREDICTIONS} player ids.")
+        res = self._request("POST", f"/v1/forecast/forget/{_schema_name(name)}", json_body={"player_ids": ids}, idempotent=True)
+        return int(res.get("deleted", 0))
+
+    def forecast_metrics(self, name: str) -> dict[str, Any]:
+        """Forecast quality per schema version and the bot's wrong-counter rate."""
+        _require_key(self.public, "forecast_metrics()")
+        return self._request("GET", f"/v1/forecast/metrics/{_schema_name(name)}")
 
     def learning_status(self, scope_id: str) -> dict[str, Any]:
         """Returns the self-learning state of `scope_id` (engine 1.8.0+).
@@ -931,6 +1096,55 @@ class AsyncBrainEngine:
                 return False
             raise
         return True
+
+    # -- player forecast (engine 1.13.0+) -------------------------------------------------
+
+    async def define_forecast_schema(
+        self,
+        name: str,
+        *,
+        version: int,
+        actions: list[str] | tuple[str, ...],
+        features: Mapping[str, list[str] | tuple[str, ...]] | None = None,
+        action_renames: Mapping[str, str] | None = None,
+        value_renames: Mapping[str, Mapping[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """Registers a forecast schema or publishes its next version (see `BrainEngine.define_forecast_schema`)."""
+        _require_key(self.public, "define_forecast_schema()")
+        body = _forecast_schema_body(version, actions, features, action_renames, value_renames)
+        return await self._request("PUT", f"/v1/forecast/schemas/{_schema_name(name)}", json_body=body, idempotent=True)
+
+    async def get_forecast_schema(self, name: str) -> dict[str, Any] | None:
+        """The current version of a forecast schema and its version list, or None."""
+        _require_key(self.public, "get_forecast_schema()")
+        try:
+            return await self._request("GET", f"/v1/forecast/schemas/{_schema_name(name)}")
+        except BrainHTTPError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+
+    async def forecast_step(self, name: str, *, observations: Any = (), predict: Any = ()) -> dict[str, Any]:
+        """Observed decisions, then forecasts with the bot's zone (see `BrainEngine.forecast_step`)."""
+        _require_key(self.public, "forecast_step()")
+        body = _forecast_step_body(observations, predict)
+        return await self._request("POST", f"/v1/forecast/step/{_schema_name(name)}", json_body=body, idempotent=False)
+
+    async def forget_players(self, name: str, player_ids: list[str] | tuple[str, ...]) -> int:
+        """Deletes everything the forecast stores about these players (see `BrainEngine.forget_players`)."""
+        _require_key(self.public, "forget_players()")
+        ids = [_player(p) for p in player_ids]
+        if not ids or len(ids) > FORECAST_MAX_PREDICTIONS:
+            raise BrainValidationError(422, f"pass 1-{FORECAST_MAX_PREDICTIONS} player ids.")
+        res = await self._request(
+            "POST", f"/v1/forecast/forget/{_schema_name(name)}", json_body={"player_ids": ids}, idempotent=True
+        )
+        return int(res.get("deleted", 0))
+
+    async def forecast_metrics(self, name: str) -> dict[str, Any]:
+        """Forecast quality per schema version and the bot's wrong-counter rate."""
+        _require_key(self.public, "forecast_metrics()")
+        return await self._request("GET", f"/v1/forecast/metrics/{_schema_name(name)}")
 
     async def learning_status(self, scope_id: str) -> dict[str, Any]:
         """Returns the self-learning state of `scope_id` (see `BrainEngine.learning_status`)."""
