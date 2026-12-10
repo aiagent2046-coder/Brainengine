@@ -241,6 +241,31 @@ if decision["should_bark"]:
   clean = sanitize_npc_line("Позвольте我先 дать вам целебную настойку.", strict_cyrillic=True)
   ```
 
+## Player Forecast: Bots That Learn a Player's Habits (engine 1.13.0+)
+
+A duelist, a rival racer or a card opponent can notice that *this* player always attacks twice and then dodges, and adapt within a few fights. The engine forecasts the player's next **decision** (not frame: calls go over the network, so this is strategy, not reflexes) and tells the bot how sure it is.
+
+```python
+await gateway.sync_forecast_schemas({          # once at server start; unchanged versions are a no-op
+    "duel": {"version": 1,
+             "actions": ["attack", "block", "dodge", "heal", "idle"],
+             "features": {"distance": ["near", "far"]}},
+})
+gateway = NpcGateway(brain, allowed_npcs={"duelist"}, forecast_schemas={"duel"})
+
+await gateway.record_decision(player_id, "duel", "attack", features={"distance": "near"})  # every move, buffered
+forecast = await gateway.forecast_next(player_id, "duel", features={"distance": "near"})   # the bot's turn
+# {"top_action": "dodge", "top_probability": 0.82, "zone": "counter", "probabilities": {...}}
+```
+
+- **`zone`** is the engine's advice: `"counter"` (commit to your counter of `top_action`), `"mixed"` (hedge) or `"default"`. Its thresholds adapt online, and the long-run share of confident counters against the wrong move is bounded (5% by default) whatever the player does.
+- **Batch.** Moves are buffered on your backend and sent with the next forecast or by `flush_decisions()` (call it every few seconds and on shutdown). Every call is one tick, however many moves it carries.
+- **Features:** send only what drives the player's choice. Each extra feature splits the data the forecast learns from; on players who ignore it, it costs accuracy.
+- **Schemas are versioned.** Publish version `n + 1` to add or rename actions or values (`action_renames`, `value_renames`); learned habits carry over where that is exact, and the response lists what was reset.
+- **Privacy.** Your player ids are stored only as an HMAC; `gateway.forget_player(player_id)` (or `brain.forget_players`) deletes a player; inactive players expire after 90 days.
+- **Make the bot beatable.** A bot that always guesses right is no fun. `examples/unity/DuelBot.cs` adds perception lag, a cap on the share of counters and a commitment window so a feint can be punished.
+- Without the gateway: `brain.forecast_step(name, observations=[...], predict=[...])`, plus `define_forecast_schema`, `get_forecast_schema`, `forecast_metrics` and `forget_players`. Try it: `examples/duel_forecast.py`; measure your instance: `examples/forecast_load_test.py`.
+
 ## Error Handling
 
 | Exception | HTTP Status | When Raised |

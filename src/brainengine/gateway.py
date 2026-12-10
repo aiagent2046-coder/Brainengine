@@ -23,13 +23,22 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .client import AsyncBrainEngine, _character_id, _game_hour, _intensity, _reaction
-from .exceptions import BrainValidationError
+from .client import (
+    AsyncBrainEngine,
+    _character_id,
+    _forecast_features,
+    _game_hour,
+    _intensity,
+    _reaction,
+    _schema_name,
+)
+from .exceptions import BrainHTTPError, BrainValidationError
 from .npc import is_trade_or_upsell_vetoed
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _PLAYER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$")
 _EVENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+_ACTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,39}$")
 
 
 class GatewayError(Exception):
@@ -64,6 +73,10 @@ class NpcGateway:
         game_clock: returns the game world's hour [0, 24); sent with every call so characters
             with ``"clock": "game"`` sleep when it is night in the game. A per-call
             ``game_hour`` (e.g. from the client) wins over it.
+        forecast_schemas: forecast schema names clients may use (engine 1.13.0+). Player
+            decisions are buffered here and sent in batches: `forecast_next` flushes them
+            together with its forecast, and a full buffer (``forecast_batch_size``) or
+            `flush_decisions` sends them on their own.
     """
 
     brain: AsyncBrainEngine
@@ -75,8 +88,12 @@ class NpcGateway:
     clock: Callable[[], float] = time.monotonic
     characters: Mapping[str, str] | None = None
     game_clock: Callable[[], float] | None = None
+    forecast_schemas: Iterable[str] = ()
+    forecast_batch_size: int = 50
     _allowed: frozenset[str] = field(init=False, repr=False)
     _buckets: dict[str, _Bucket] = field(init=False, repr=False, default_factory=dict)
+    _forecast_allowed: frozenset[str] = field(init=False, repr=False)
+    _decisions: dict[str, list[dict[str, Any]]] = field(init=False, repr=False, default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.brain.public:
@@ -101,6 +118,16 @@ class NpcGateway:
             except BrainValidationError as exc:
                 raise ValueError(f"characters[{npc_id!r}]: {exc.detail}") from exc
         self.characters = mapping
+        schemas = frozenset(self.forecast_schemas)
+        for name in schemas:
+            try:
+                _schema_name(name)
+            except BrainValidationError as exc:
+                raise ValueError(f"forecast_schemas: {exc.detail}") from exc
+        self._forecast_allowed = schemas
+        size = self.forecast_batch_size
+        if isinstance(size, bool) or not isinstance(size, int) or not 1 <= size <= 500:
+            raise ValueError(f"forecast_batch_size must be an integer in [1, 500], got {size!r}.")
 
     # -- validation -------------------------------------------------------------------
 
@@ -234,3 +261,105 @@ class NpcGateway:
         tick = await self.brain.heartbeat(scope, commit_proactive_send=True, **character)
         decision = tick.get("effective_decision") or {}
         return {"npc_id": npc_id, "committed": decision.get("action") == "message"}
+
+    # -- player forecast (engine 1.13.0+) ---------------------------------------------------
+
+    def _forecast_schema(self, player_id: str, schema: str) -> None:
+        if not _PLAYER_RE.match(player_id or ""):
+            raise GatewayError(401, "Unknown player session.")
+        if schema not in self._forecast_allowed:
+            raise GatewayError(404, "Unknown forecast schema.")
+
+    @staticmethod
+    def _features(features: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        try:
+            return _forecast_features(features)
+        except BrainValidationError as exc:
+            raise GatewayError(400, exc.detail) from exc
+
+    async def sync_forecast_schemas(self, definitions: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
+        """Registers forecast schemas (name -> ``define_forecast_schema`` arguments), e.g. once
+        at server start. Re-sending an unchanged version is a no-op. Returns each version."""
+        versions: dict[str, int] = {}
+        for name, definition in definitions.items():
+            res = await self.brain.define_forecast_schema(name, **dict(definition))
+            versions[name] = int(res.get("version", 0))
+        return versions
+
+    async def record_decision(
+        self, player_id: str, schema: str, action: str, *, features: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Buffers one decision the player actually made (cheap: no network call unless the
+        buffer is full). Record decisions in the order they happened."""
+        self._forecast_schema(player_id, schema)
+        if not isinstance(action, str) or not _ACTION_RE.match(action):
+            raise GatewayError(400, "Invalid action.")
+        entry: dict[str, Any] = {"player_id": player_id, "action": action}
+        feats = self._features(features)
+        if feats is not None:
+            entry["features"] = feats
+        buffer = self._decisions.setdefault(schema, [])
+        buffer.append(entry)
+        if len(buffer) >= self.forecast_batch_size:
+            await self.flush_decisions(schema)
+            return {"buffered": 0, "flushed": True}
+        return {"buffered": len(buffer), "flushed": False}
+
+    async def _step(self, schema: str, predict: list[dict[str, Any]]) -> dict[str, Any]:
+        # The buffer is taken before the call: a failed call drops these decisions rather than
+        # risk applying them twice (the step endpoint is not idempotent).
+        observations = self._decisions.pop(schema, [])
+        try:
+            return await self.brain.forecast_step(schema, observations=observations, predict=predict)
+        except BrainValidationError as exc:
+            raise GatewayError(400, exc.detail) from exc
+
+    async def flush_decisions(self, schema: str | None = None) -> int:
+        """Sends buffered decisions without asking for a forecast (call it periodically and
+        on shutdown). Returns how many decisions were sent."""
+        sent = 0
+        for name in [schema] if schema is not None else list(self._decisions):
+            if self._decisions.get(name):
+                res = await self._step(name, [])
+                sent += int(res.get("observed", 0))
+        return sent
+
+    async def forecast_next(
+        self, player_id: str, schema: str, *, features: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Flushes buffered decisions, then forecasts this player's next decision.
+
+        Returns ``top_action``, ``top_probability``, ``probabilities`` and the bot's
+        ``zone``: ``"counter"`` (commit to your counter of ``top_action``), ``"mixed"``
+        (hedge) or ``"default"``. Rate-limited per player like every NPC call.
+        """
+        self._forecast_schema(player_id, schema)
+        self._take_token(player_id)
+        request: dict[str, Any] = {"player_id": player_id}
+        feats = self._features(features)
+        if feats is not None:
+            request["features"] = feats
+        res = await self._step(schema, [request])
+        prediction = (res.get("predictions") or [{}])[0]
+        return {
+            "schema": schema,
+            "top_action": prediction.get("top_action"),
+            "top_probability": prediction.get("top_probability"),
+            "probabilities": prediction.get("probabilities") or {},
+            "zone": prediction.get("zone", "default"),
+        }
+
+    async def forget_player(self, player_id: str) -> int:
+        """Deletes what every allowed forecast schema stores about this player (and drops
+        their buffered decisions). Returns how many stored records were deleted."""
+        if not _PLAYER_RE.match(player_id or ""):
+            raise GatewayError(401, "Unknown player session.")
+        deleted = 0
+        for name in sorted(self._forecast_allowed):
+            self._decisions[name] = [d for d in self._decisions.get(name, []) if d["player_id"] != player_id]
+            try:
+                deleted += await self.brain.forget_players(name, [player_id])
+            except BrainHTTPError as exc:
+                if exc.status_code != 404:  # schema never registered: nothing stored
+                    raise
+        return deleted

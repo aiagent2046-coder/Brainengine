@@ -2,6 +2,15 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.7.0] — 2026-12-10
+
+Player forecast: bots that learn a player's habits. Requires BrainEngine 1.13.0+ for the new calls; everything else works with older engines.
+
+- `define_forecast_schema()`, `get_forecast_schema()`, `forecast_step()`, `forget_players()` and `forecast_metrics()` in `BrainEngine` and `AsyncBrainEngine`. `forecast_step` sends player decisions observed since the last call and returns forecasts with the bot's `zone` (`counter`, `mixed`, `default`). It is never retried automatically, so a lost response cannot apply the same decisions twice. Inputs are validated before sending.
+- `NpcGateway`: `forecast_schemas`, `sync_forecast_schemas()`, `record_decision()` (buffered), `forecast_next()` (flushes the buffer with the forecast, rate-limited per player), `flush_decisions()` and `forget_player()`. A batch that fails to send is dropped rather than resent.
+- Unity: `RecordDecisionAsync` and `ForecastNextAsync` in `BrainEngineNpcClient`, a new `DuelBot` component (counter table, perception lag, counter-share cap, commitment window), and `/forecast` routes with periodic flushing in `examples/unity/game_backend.py`.
+- Examples: `examples/duel_forecast.py` (a scripted duel) and `examples/forecast_load_test.py`.
+
 ## [0.6.1] — 2026-12-10
 
 - `claim_proactive_slot(scope_id, intention="event")`: a slot for a message you decided to send yourself, such as a reminder of the user's event. No impulse check; waiting for an answer, a requested pause, the daily cap and the cooldown apply. Requires BrainEngine 1.11.1+.
