@@ -5,6 +5,8 @@ All notable changes to `brainengine-sdk`. This project follows [Semantic Version
 ## [0.7.1] — 2026-12-10
 
 - `sandbox_pulse()` validates `reward_signal` within [-1, 1] locally — the same contract as `sleep()` ("out of range raises, it is not clamped"). Before, out-of-range rewards slipped through this second door and were silently clamped by the engine. Stimuli values are documented as sensor currents in [0, 1] (the engine clamps outside that range).
+- `examples/unity/DuelBot.cs`: `maxCounterShare` now delivers the share it promises. With 0.5 the bot countered only about a third of its moves: the share was measured over the moves played so far and compared strictly. A counter is now allowed if, counting it, the last `shareWindow` moves hold at most `maxCounterShare × shareWindow` counters, the same rule as the cloud's `CounterPolicy`.
+- CI compiles the Unity examples (C# 9, as in Unity 2021) against UnityEngine stand-ins and runs checks of `DuelBot` and the client's requests (`tests/unity`). It is not a Unity build.
 
 ## [0.7.0] — 2026-12-10
 
