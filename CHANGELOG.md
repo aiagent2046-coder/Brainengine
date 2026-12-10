@@ -2,6 +2,10 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.7.1] — 2026-12-10
+
+- `sandbox_pulse()` validates `reward_signal` within [-1, 1] locally — the same contract as `sleep()` ("out of range raises, it is not clamped"). Before, out-of-range rewards slipped through this second door and were silently clamped by the engine. Stimuli values are documented as sensor currents in [0, 1] (the engine clamps outside that range).
+
 ## [0.7.0] — 2026-12-10
 
 Player forecast: bots that learn a player's habits. Requires BrainEngine 1.13.0+ for the new calls; everything else works with older engines.

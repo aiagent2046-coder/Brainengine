@@ -279,7 +279,10 @@ def _build_pulse_body(
         "scope_id": scope_id,
         "action": action,
         "stimuli": {key: _finite_number(f"stimuli[{key!r}]", val) for key, val in (stimuli or {}).items()},
-        "reward_signal": _finite_number("reward_signal", reward_signal),
+        # Same contract as sleep(): out of range raises locally instead of being
+        # clamped by the engine (README «Self-Learning»). Before 0.7.1 only
+        # finiteness was checked here, so reward=5.0 slipped through this door.
+        "reward_signal": _reward(reward_signal),
     }
 
 
@@ -819,9 +822,14 @@ class BrainEngine:
     ) -> dict[str, Any]:
         """Fires a synaptic pulse, sleep consolidation, or circuit reset in Neuro Studio.
 
-        ``reward_signal`` is used only by ``action="sleep"`` / ``"sleep_rem_cycle"``; a plain
-        ``"pulse"`` only marks the active synapses as eligible, and the next sleep applies
-        the reward to them.
+        ``reward_signal`` in [-1, 1] is validated locally like `sleep()`: out of
+        range raises `BrainValidationError` instead of being clamped by the
+        engine. It is used only by ``action="sleep"`` / ``"sleep_rem_cycle"``; a
+        plain ``"pulse"`` only marks the active synapses as eligible, and the
+        next sleep applies the reward to them.
+
+        ``stimuli`` values are sensor currents in [0, 1]; the engine clamps
+        anything outside that range, so pass [0, 1] to keep the effect explicit.
         """
         _check_public_scope(self.public, scope_id, "sandbox_pulse()")
         return self._request(

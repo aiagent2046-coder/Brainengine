@@ -199,5 +199,19 @@ class NumericInputTests(unittest.TestCase):
         self.assertEqual(pulse["reward_signal"], 0.0)
 
 
+    def test_sandbox_pulse_reward_range_matches_the_sleep_contract(self) -> None:
+        """[-1, 1] on both doors: before 0.7.1 only sleep() rejected out-of-range rewards."""
+        sent: list[httpx.Request] = []
+        with self._brain(sent) as brain:
+            for bad in (1.01, -1.5, 5.0):
+                with self.subTest(value=bad), self.assertRaises(BrainValidationError):
+                    brain.sandbox_pulse(scope_id="s1", reward_signal=bad)
+            brain.sandbox_pulse(scope_id="s1", action="sleep", reward_signal=1.0)
+            brain.sandbox_pulse(scope_id="s1", action="sleep", reward_signal=-1.0)
+        pulse_hi, pulse_lo = (json.loads(r.content) for r in sent)
+        self.assertEqual(pulse_hi["reward_signal"], 1.0)
+        self.assertEqual(pulse_lo["reward_signal"], -1.0)
+
+
 if __name__ == "__main__":
     unittest.main()
