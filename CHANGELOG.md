@@ -2,6 +2,11 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [Unreleased]
+
+- `examples/unity/DuelBot.cs`: `maxCounterShare` now delivers the share it promises. With 0.5 the bot countered only about a third of its moves: the share was measured over the moves played so far and compared strictly. A counter is now allowed if, counting it, the last `shareWindow` moves hold at most `maxCounterShare × shareWindow` counters, the same rule as the cloud's `CounterPolicy`.
+- CI compiles the Unity examples (C# 9, as in Unity 2021) against UnityEngine stand-ins and runs checks of `DuelBot` and the client's requests (`tests/unity`). It is not a Unity build.
+
 ## [0.7.0] — 2026-12-10
 
 Player forecast: bots that learn a player's habits. Requires BrainEngine 1.13.0+ for the new calls; everything else works with older engines.
