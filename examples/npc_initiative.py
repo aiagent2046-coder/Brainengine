@@ -1,19 +1,19 @@
-"""Offline experiment. Run python -m examples.npc_initiative with the matching
-core (cloud extra) and SDK installed. Uses the server from relationship_expectations.py.
+"""Run python examples/npc_initiative.py with the matching SDK and core (cloud extra).
 
-The core learns demand. This example derives a stock goal in the game, saves it,
-then checks the inventory again before it lets Mira act. One guest per simulation.
+The engine learns demand, selects a goal and persists it across restarts. The game
+reports the shelf and available recipes, executes a claimed step and verifies stock.
+Each scope simulates an independent visit. No external services are needed.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import tempfile
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-from brainengine import AsyncBrainEngine, rank_choices
+from brainengine import AsyncBrainEngine
 
 if __package__:
     from .relationship_expectations import local_server
@@ -21,9 +21,7 @@ else:
     from relationship_expectations import local_server
 
 
-CAPACITY = 3
-# Each recipe spends one unit of a different resource to supply one dose.
-COST = {"brew": 1.0, "trade": 1.25}
+KEYS = ["asks-1", "asks-2", "asks-3"]  # One observation per shelf position.
 
 
 @dataclass
@@ -31,16 +29,34 @@ class Tavern:
     scope: str
     stock: int = 1
     tick: int = 8
-    arrival: int | None = 18
     herbs: int = 2
     coins: int = 1
     receipts: dict[str, str] = field(default_factory=dict)
 
-    def supply(self, command: str, method: str) -> None:
-        """Supply one dose in a game tick. Retried commands cost nothing."""
-        if command in self.receipts:
+    def opportunities(self) -> list[dict[str, Any]]:
+        actions = []
+        if self.herbs:
+            actions.append({"name": "brew", "cost": 1.0, "limit": self.herbs})
+        if self.coins:
+            actions.append({"name": "trade", "cost": 1.25, "limit": self.coins})
+        return [
+            {
+                "metric": "stock",
+                "level": self.stock,
+                "keys": KEYS,
+                "value": 2.0,  # Mira's preference for satisfying one more request.
+                "deadline": 18,  # Visit time.
+                "actions": actions,
+            }
+        ]
+
+    def supply(self, command_id: str, method: str) -> None:
+        """One command can spend a resource only once, even on redelivery."""
+        if command_id in self.receipts:
+            if self.receipts[command_id] != method:
+                raise ValueError("Conflicting command")
             return
-        if self.stock >= CAPACITY:
+        if self.stock >= len(KEYS):
             raise ValueError("Shelf full")
         if method == "brew" and self.herbs:
             self.herbs -= 1
@@ -50,32 +66,22 @@ class Tavern:
             raise ValueError("Unavailable recipe")
         self.stock += 1
         self.tick += 1
-        self.receipts[command] = method
-
-
-@dataclass(frozen=True)
-class Goal:
-    scope: str
-    due: int
-    target: int
-    first_step: str
-    evidence: list[str]
+        self.receipts[command_id] = method
 
 
 async def remember(
     brain: AsyncBrainEngine, scope: str, requests: tuple[int, ...], first_visit: int = 0
 ) -> None:
-    # Count requests, even when the shelf was empty. Each closed visit supplies
-    # one observation per possible level of demand, including negative evidence.
+    # Count requests, even if Mira could not supply them.
     for visit, count in enumerate(requests, first_visit):
         start, end = f"arrival-{visit}", f"closed-{visit}"
         await brain.ingest(scope, "Guest arrived", event_id=start, reaction="neutral")
-        for n in range(1, CAPACITY + 1):
+        for n, key in enumerate(KEYS, 1):
             await brain.open_expectation(
-                scope, expectation_id=f"{visit}-{n}", key=f"asks-{n}", source_event_id=start
+                scope, expectation_id=f"{visit}-{n}", key=key, source_event_id=start
             )
         await brain.ingest(scope, f"Requested {count} doses", event_id=end, reaction="neutral")
-        for n in range(1, CAPACITY + 1):
+        for n in range(1, len(KEYS) + 1):
             await brain.resolve_expectation(
                 scope,
                 expectation_id=f"{visit}-{n}",
@@ -84,140 +90,108 @@ async def remember(
             )
 
 
-async def propose(brain: AsyncBrainEngine, world: Tavern, value: float = 2.0) -> Goal | None:
-    """Value is Mira's preference for satisfying one more request."""
-    if world.arrival is None or world.tick >= world.arrival:
-        return None
-    memory = await brain.expectations(world.scope)
-    remaining = {"brew": world.herbs, "trade": world.coins}
-    plan, evidence = [], set()
-    for n in range(world.stock + 1, CAPACITY + 1):
-        key = f"asks-{n}"
-        belief = memory["beliefs"].get(key)
-        if not belief or world.tick + len(plan) >= world.arrival:
-            break
-        events = {
-            e["outcome_event_id"]
-            for e in memory["history"]
-            if e["key"] == key and e["outcome"] in ("occurred", "did_not_occur")
-        }
-        if not events:  # A bounded history may lose all sources for this item.
-            break
-        choices = {"wait": (0.0, 0.0)}  # Keep resources on a tie.
-        for method, cost in COST.items():
-            if remaining[method]:
-                choices[method] = (value - cost, -cost)
-        method, _ = rank_choices(belief["probability"], choices)[0]
-        if method == "wait":
-            break
-        remaining[method] -= 1
-        plan.append(method)
-        evidence.update(events)
-    if not plan:
-        return None
-    return Goal(world.scope, world.arrival, world.stock + len(plan), plan[0], sorted(evidence))
+async def observe(
+    brain: AsyncBrainEngine, world: Tavern, event: str, effect_command_id: str | None = None
+) -> dict[str, Any]:
+    await brain.ingest(world.scope, "Shelf inspected", event_id=event, reaction="neutral")
+    return await brain.consider_goals(
+        world.scope,
+        event_id=event,
+        tick=world.tick,
+        opportunities=world.opportunities(),
+        effect_command_id=effect_command_id,
+    )
 
 
-async def resume(brain: AsyncBrainEngine, world: Tavern, goal: Goal, value: float = 2.0) -> str:
-    """One step in an isolated game tick. A changed world can veto a saved plan."""
-    if world.scope != goal.scope or world.arrival != goal.due:
-        return "cancelled"
-    if world.tick >= goal.due:
-        return "expired"
-    if world.stock >= goal.target:
-        return "already supplied"
-    fresh = await propose(brain, world, value)
-    if not fresh or fresh.target < goal.target or fresh.evidence != goal.evidence:
-        return "reconsider"
-    command = f"{world.scope}:{goal.due}:dose-{world.stock + 1}"
-    world.supply(command, fresh.first_step)
-    return "fulfilled" if world.stock >= goal.target else "in progress"
+async def step(brain: AsyncBrainEngine, world: Tavern) -> dict[str, Any]:
+    scope = world.scope
+    goal = (await brain.goals(scope))["active"]
+    world.tick += 1
+    event = f"check-{world.tick}"
+    await brain.ingest(scope, "Recipes checked", event_id=event, reaction="neutral")
+    result = await brain.claim_goal(
+        scope,
+        goal_id=goal["goal_id"],
+        event_id=event,
+        tick=world.tick,
+        opportunities=world.opportunities(),
+    )
+    command = result["command"]
+    if not command:
+        return result
+
+    command_id, method = command["command_id"], command["action"]
+    world.supply(command_id, method)
+    world.supply(command_id, method)  # A retry must not consume another herb or coin.
+    receipt = f"receipt-{world.tick}"
+    await brain.ingest(scope, "Recipe executed", event_id=receipt, reaction="neutral")
+    await brain.record_goal_step(scope, command_id=command_id, event_id=receipt, executed=True)
+    # The receipt confirms a step. A separate inventory reading verifies its effect.
+    return await observe(brain, world, f"inventory-{world.tick}", command_id)
 
 
 async def replay(folder: Path) -> None:
-    database, save = folder / "visits.db", folder / "goal.json"
-    a, b, c = "mira:a", "mira:b", "mira:c"
+    database = folder / "visits.db"
+    visits = {"mira:a": 2, "mira:b": 1, "mira:c": 3, "mira:trade": 2, "mira:bran": 2, "mira:d": 2}
     async with local_server(database) as brain:
-        for scope, history in ((a, (2, 2)), (b, (1, 1)), (c, (3, 3))):
-            await remember(brain, scope, history)
+        for scope, count in visits.items():
+            await remember(brain, scope, (count, count))
             for n in range(25):
                 await brain.ingest(
                     scope, "Weather update", event_id=f"weather-{n}", reaction="neutral"
                 )
 
-    # Fresh client and server. Only SQLite retains the earlier requests.
+    # Every shelf starts with one dose. The only difference is the request history.
     async with local_server(database) as brain:
-        goals = []
-        for scope in (a, b, c):
+        for scope, count in visits.items():
             world = Tavern(scope)
-            await brain.ingest(scope, "Evening visit", event_id="evening", reaction="neutral")
-            goal = await propose(brain, world)
-            goals.append(goal)
-            assert world == Tavern(scope)  # Planning has no effects.
-            print(scope, goal or "wait")
-        first, second, third = goals
-        assert first and first.target == 2 and first.evidence == ["closed-0", "closed-1"]
-        assert second is None and third and third.target == 3
-        assert await propose(brain, Tavern(a), value=1.0) is None
-        save.write_text(json.dumps(asdict(first)), encoding="utf-8")
-
-    async with local_server(database) as brain:
-        saved = Goal(**json.loads(save.read_text(encoding="utf-8")))
-        assert saved == await propose(brain, Tavern(a))
-        assert await resume(brain, Tavern(a), saved, value=1.0) == "reconsider"
-        late = Tavern(c, tick=17)
-        assert await resume(brain, late, third) == "reconsider"
-        assert not late.receipts
-        large = Tavern(c)
-        step_one = await resume(brain, large, third)
-        step_two = await resume(brain, large, third)
-        assert (step_one, step_two) == ("in progress", "fulfilled")
-        assert (large.stock, large.herbs, len(large.receipts)) == (3, 0, 2)
-        for world, expected in (
-            (Tavern(a), "fulfilled"),
-            (Tavern(a, herbs=0), "fulfilled"),
-            (Tavern(a, stock=2), "already supplied"),  # Bran got there first.
-            (Tavern(a, herbs=0, coins=0), "reconsider"),
-            (Tavern(a, arrival=None), "cancelled"),
-            (Tavern(a, tick=18), "expired"),
-            (Tavern(b), "cancelled"),
-        ):
-            before = asdict(world)
-            status = await resume(brain, world, saved)
-            print(status, world.receipts, "stock", world.stock)
-            assert status == expected
-            if status == "fulfilled":
-                assert world.stock == 2 and len(world.receipts) == 1
-                command, method = next(iter(world.receipts.items()))
-                assert method == ("brew" if before["herbs"] else "trade")
-                assert world.herbs == before["herbs"] - (method == "brew")
-                assert world.coins == before["coins"] - (method == "trade")
-                after = asdict(world)
-                world.supply(command, method)
-                assert await resume(brain, world, saved) == "already supplied"
-                assert asdict(world) == after
+            decision = await observe(brain, world, "evening")
+            assert decision["command"] is None and world == Tavern(scope)
+            goal = decision["active"]
+            if count == 1:
+                assert goal is None
             else:
-                assert asdict(world) == before
+                assert goal["target"] == count and goal["first_step"] == "brew"
+                assert goal["evidence"] and goal["deadline"] == 18
+            print(scope, "target", goal["target"] if goal else "wait")
 
-        # Hold the visitor and the current world fixed. New demand can reverse a
-        # previous decision to wait, and falling demand can invalidate an old goal.
-        await remember(brain, b, (2, 2, 2), first_visit=2)
-        changed = await propose(brain, Tavern(b))
-        assert changed and changed.target == 2
-        await remember(brain, a, (1, 1), first_visit=2)
-        stale = Tavern(a)
-        assert await resume(brain, stale, saved) == "reconsider"
-        assert await propose(brain, stale) is None and not stale.receipts
-        print("New observations: a waits, b now aims for", changed.target)
+    # Reopen the engine before any action. Only its SQLite data carries the goals.
+    async with local_server(database) as brain:
+        for world, methods in (
+            (Tavern("mira:a"), ["brew"]),
+            (Tavern("mira:c"), ["brew", "brew"]),
+            (Tavern("mira:trade", herbs=0), ["trade"]),  # Herbs ran out overnight.
+            (Tavern("mira:bran", stock=2), []),  # Bran got there first.
+        ):
+            stock, herbs, coins = world.stock, world.herbs, world.coins
+            result = await step(brain, world)
+            if result["active"]:
+                result = await step(brain, world)
+            assert result["active"] is None
+            assert result["status"] == ("fulfilled" if methods else "satisfied")
+            assert list(world.receipts.values()) == methods
+            assert world.stock == stock + len(methods)
+            assert world.herbs == herbs - methods.count("brew")
+            assert world.coins == coins - methods.count("trade")
+            print(world.scope, result["status"], methods, "stock", world.stock)
 
-        await brain.clear_expectations(a)
-        save.unlink()  # The game owns this derived record.
-        assert await resume(brain, Tavern(a), saved) == "reconsider"
-        assert await propose(brain, Tavern(c)) == third
-        for scope in (a, b, c):
+        # Later observations can reverse either decision before a command is issued.
+        await remember(brain, "mira:b", (2, 2, 2), first_visit=2)
+        rising = await observe(brain, Tavern("mira:b", tick=9), "rise")
+        assert rising["active"]["target"] == 2
+        await remember(brain, "mira:d", (1, 1), first_visit=2)
+        fading = Tavern("mira:d")
+        revised = await step(brain, fading)
+        assert revised["active"] is None and not fading.receipts
+        print("New demand: b prepares a second dose, d waits.")
+
+        for scope in visits:
             await brain.clear_expectations(scope)
-            assert await propose(brain, Tavern(scope)) is None
-        print("Demand history cleared. All three wait.")
+            cleared = await brain.goals(scope)
+            assert cleared["active"] is None and not cleared["history"]
+            control = await observe(brain, Tavern(scope), "control")
+            assert control["active"] is None
+        print("Demand history cleared. All visits now lead to waiting.")
 
 
 if __name__ == "__main__":

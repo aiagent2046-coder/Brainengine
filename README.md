@@ -165,16 +165,30 @@ choices = rank_choices(probability, {"reserve_pair": (4.0, -4.0), "solo": (0.0, 
 - To track your agent's own action, call `reply` after the source event, deliver the accepted reply and pass `delivered_reply_id` to `open_expectation` only after delivery is confirmed. The server checks the accepted turn. The application owns the delivery receipt.
 - `occurred` and `did_not_occur` require actual observations. `unknown` keeps the expectation pending. `withdrawn` closes it with no evidence. Silence alone never changes the counts.
 - The estimate starts at 0.5 and uses `(1 + positive) / (2 + positive + negative)`. Optional `prediction` records your prior forecast for measuring signed error. It adds no observations. `rank_choices` takes pairs of values for occurrence and nonoccurrence. Only offer eligible actions. The caller decides whether to act.
-- `expectations(scope)` returns `pending`, `beliefs` and the latest 64 closed episodes in `history`. Each scope can hold 32 pending expectations and 128 distinct keys across pending and learned entries. Only one expectation per key can be open. `clear_expectations(scope)` erases all three collections.
+- `expectations(scope)` returns `pending`, `beliefs` and the latest 64 closed episodes in `history`. Each scope can hold 32 pending expectations and 128 distinct keys across pending and learned entries. Only one expectation per key can be open. `clear_expectations(scope)` erases all three collections and any derived goals.
 - Both clients leave writes unretried. Read the state after an ambiguous response. An identical replay of a retained record returns `applied=False`. Stale or conflicting evidence returns HTTP 409.
 
 [Run the offline replay](examples/relationship_expectations.py) with Python 3.11+ and both matching source checkouts installed (core with its `cloud` extra). Two different histories receive 25 unrelated events, a server restart and the same final observation. The next choice differs and can change again with further evidence.
 
-### Can a shopkeeper set her own stock target?
+### Goals from experience
 
-Run `python examples/npc_initiative.py` with the same offline setup. [Mira's experiment](examples/npc_initiative.py) starts three visitors with the same shelf, resources and arrival time. Only their previous requests differ. For each additional dose Mira weighs the expected benefit of satisfying a request against the cost of brewing or trading. She keeps the resources when the scores tie.
+Both Python clients support the goal API with core 1.15.0+. The core selects and saves one goal per relationship. The game supplies the current state, signals for each level, preferences, deadline and allowed actions. The SDK forwards those facts and returns the decision. The same planner serves both examples.
 
-The game supplies a capacity and available recipes. The example computes a quantity and a deadline, saves the goal, and checks it again after a restart. If another character stocked the shelf, Mira spends nothing. The example also checks a change in demand and a run with the stored evidence removed. The stock rule lives in this example. The core stores observations and the SDK scores choices.
+| Call | When to use it |
+| --- | --- |
+| `consider_goals(scope, event_id=..., tick=..., opportunities=...)` | Evaluate the scene without executing a step. The result may be to wait. |
+| `goals(scope)` | Inspect the active goal, its evidence and the last 32 transitions, including after a restart. |
+| `claim_goal(scope, goal_id=..., event_id=..., tick=..., opportunities=...)` | Check a new snapshot. Only a fresh response with `applied=True` and a top-level `command` grants one step. |
+| `record_goal_step(scope, command_id=..., event_id=..., executed=...)` | Acknowledge execution or a confirmed refusal. Inspect the world again on a later tick. |
+
+Ingest a distinct event before each write. On inspection, pass `effect_command_id` to `consider_goals` only if the game can attribute the observed change to that command. Reaching the target without attribution yields `satisfied`. A confirmed final step yields `fulfilled`. Record command IDs in the game's own action log so redelivery cannot spend resources twice. After a lost response, reconcile `active.command` with that log before proceeding. The clients do not automatically retry writes.
+
+#### Local replays
+
+Use Python 3.11+, this SDK and the matching core checkout with its `cloud` extra. Both examples use an in-process HTTP server and temporary SQLite databases. Each runs through two restarts and a control after clearing memory.
+
+- [Mira's shop](examples/npc_initiative.py) runs with `python examples/npc_initiative.py`. With one dose on the shelf, different histories lead to waiting, stocking two doses or stocking three. After a restart, Mira can trade if herbs ran out. If Bran stocked the shelf first, she spends nothing.
+- [Onyx in Duel](examples/onyx_initiative.py) also needs Node.js and a local [Duel checkout with the action timeline](https://github.com/aiagent2046-coder/brainengine-duel/tree/b40c171b4ac6d75102a8bf53229576ae7b632726). Run `python examples/onyx_initiative.py ../brainengine-duel` with the path to that checkout. Six paired seeds produce interrupted or completed recoveries. In the same test scene, Onyx either increases the gap from 564 to 664 or waits. The replay measures movement in the local simulator. It leaves the live bot and Unity client unchanged.
 
 ## Verifying `X-Brain-Signature` Webhooks
 

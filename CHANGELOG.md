@@ -2,6 +2,11 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.9.0] — Unreleased
+
+- Both Python clients support `consider_goals`, `goals`, `claim_goal` and `record_goal_step` with BrainEngine core 1.15.0+. The core selects and persists the objective. The host confirms execution and can identify the command responsible for an observed effect.
+- Added local replays of Mira's shop across six visits and Onyx in the Duel simulator across six paired seeds. Both use the same goal API and check behavior after restarts and memory erasure.
+
 ## [0.8.0] — 2026-12-12
 
 - Added `open_expectation`, `resolve_expectation`, `expectations` and `clear_expectations` to both clients. The new calls require BrainEngine 1.14.0 or later.
