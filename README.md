@@ -141,9 +141,9 @@ brain.experience(scope, "warmth", intensity=0.6, reflection="My essay got accept
 
 For a message your app decides on itself (a reminder of the user's exam), check `heartbeat(scope)["silence_reason"]` (empty means it will not disturb), then take `claim_proactive_slot(scope)`: it shares the daily cap and cooldown with the agent's own first messages.
 
-## Learning from a delayed outcome (unreleased)
+## Learning from a delayed outcome (engine 1.14.0+)
 
-Use one scope per agent–partner pair. A prediction is about a specific observable event, such as a partner signing in for a shift. Your app decides what counts as evidence. It supplies an opaque event ID and a stable key. This feature requires the corresponding BrainEngine server update and an API key.
+Use one scope per agent–partner pair. A prediction is about a specific observable event, such as a partner signing in for a shift. Your app decides what counts as evidence. It supplies an opaque event ID and a stable key. This feature requires BrainEngine 1.14.0 or later and an API key.
 
 ```python
 from brainengine import rank_choices
