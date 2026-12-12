@@ -294,6 +294,34 @@ def _resolve_expectation_body(
     }
 
 
+def _goal_body(
+    event_id: str,
+    tick: int,
+    opportunities: list[dict[str, Any]],
+    effect_command_id: str | None = None,
+) -> dict[str, Any]:
+    if type(tick) is not int or tick < 0:
+        raise BrainValidationError(422, "tick must be a non-negative integer.")
+    body: dict[str, Any] = {
+        "event_id": _expectation_id("event_id", event_id),
+        "tick": tick,
+        "opportunities": opportunities,
+    }
+    if effect_command_id is not None:
+        body["effect_command_id"] = _expectation_id("effect_command_id", effect_command_id)
+    return body
+
+
+def _goal_step_body(command_id: str, event_id: str, executed: bool) -> dict[str, Any]:
+    if not isinstance(executed, bool):
+        raise BrainValidationError(422, "executed must be a boolean.")
+    return {
+        "command_id": _expectation_id("command_id", command_id),
+        "event_id": _expectation_id("event_id", event_id),
+        "executed": executed,
+    }
+
+
 def _character_fields(character_id: str | None, game_hour: float | None) -> dict[str, Any]:
     """Optional ADR-0003 fields; absent when unused, so older engines see the old body."""
     fields: dict[str, Any] = {}
@@ -823,10 +851,68 @@ class BrainEngine:
         return self._request("GET", f"/v1/expectations/{_encode_scope_path(scope_id)}")
 
     def clear_expectations(self, scope_id: str) -> dict[str, Any]:
-        """Delete this scope's expectation state without retrying the deletion."""
+        """Delete this scope's expectations and derived goals without retrying the deletion."""
         _require_key(self.public, "clear_expectations()")
         return self._request(
             "DELETE", f"/v1/expectations/{_encode_scope_path(scope_id)}", idempotent=False
+        )
+
+    def goals(self, scope_id: str) -> dict[str, Any]:
+        """Read the goal state and history for this scope."""
+        _require_key(self.public, "goals()")
+        return self._request("GET", f"/v1/goals/{_encode_scope_path(scope_id)}")
+
+    def consider_goals(
+        self,
+        scope_id: str,
+        *,
+        event_id: str,
+        tick: int,
+        opportunities: list[dict[str, Any]],
+        effect_command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate the current observation without executing a step.
+
+        Supply effect_command_id only if the environment confirms the command caused this change.
+        """
+        _require_key(self.public, "consider_goals()")
+        return self._request(
+            "POST",
+            f"/v1/goals/consider/{_encode_scope_path(scope_id)}",
+            json_body=_goal_body(event_id, tick, opportunities, effect_command_id),
+            idempotent=False,
+        )
+
+    def claim_goal(
+        self,
+        scope_id: str,
+        *,
+        goal_id: str,
+        event_id: str,
+        tick: int,
+        opportunities: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Recheck the current world before claiming one step for an existing goal."""
+        _require_key(self.public, "claim_goal()")
+        body = _goal_body(event_id, tick, opportunities)
+        body["goal_id"] = _expectation_id("goal_id", goal_id)
+        return self._request(
+            "POST",
+            f"/v1/goals/claim/{_encode_scope_path(scope_id)}",
+            json_body=body,
+            idempotent=False,
+        )
+
+    def record_goal_step(
+        self, scope_id: str, *, command_id: str, event_id: str, executed: bool
+    ) -> dict[str, Any]:
+        """Confirm execution of a command. Its outcome is observed separately."""
+        _require_key(self.public, "record_goal_step()")
+        return self._request(
+            "POST",
+            f"/v1/goals/step/{_encode_scope_path(scope_id)}",
+            json_body=_goal_step_body(command_id, event_id, executed),
+            idempotent=False,
         )
 
     # -- player forecast (engine 1.13.0+) -------------------------------------------------
@@ -1259,10 +1345,68 @@ class AsyncBrainEngine:
         return await self._request("GET", f"/v1/expectations/{_encode_scope_path(scope_id)}")
 
     async def clear_expectations(self, scope_id: str) -> dict[str, Any]:
-        """Delete this scope's expectation state without retrying the deletion."""
+        """Delete this scope's expectations and derived goals without retrying the deletion."""
         _require_key(self.public, "clear_expectations()")
         return await self._request(
             "DELETE", f"/v1/expectations/{_encode_scope_path(scope_id)}", idempotent=False
+        )
+
+    async def goals(self, scope_id: str) -> dict[str, Any]:
+        """Read the goal state and history for this scope."""
+        _require_key(self.public, "goals()")
+        return await self._request("GET", f"/v1/goals/{_encode_scope_path(scope_id)}")
+
+    async def consider_goals(
+        self,
+        scope_id: str,
+        *,
+        event_id: str,
+        tick: int,
+        opportunities: list[dict[str, Any]],
+        effect_command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate the current observation without executing a step.
+
+        Supply effect_command_id only if the environment confirms the command caused this change.
+        """
+        _require_key(self.public, "consider_goals()")
+        return await self._request(
+            "POST",
+            f"/v1/goals/consider/{_encode_scope_path(scope_id)}",
+            json_body=_goal_body(event_id, tick, opportunities, effect_command_id),
+            idempotent=False,
+        )
+
+    async def claim_goal(
+        self,
+        scope_id: str,
+        *,
+        goal_id: str,
+        event_id: str,
+        tick: int,
+        opportunities: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Recheck the current world before claiming one step for an existing goal."""
+        _require_key(self.public, "claim_goal()")
+        body = _goal_body(event_id, tick, opportunities)
+        body["goal_id"] = _expectation_id("goal_id", goal_id)
+        return await self._request(
+            "POST",
+            f"/v1/goals/claim/{_encode_scope_path(scope_id)}",
+            json_body=body,
+            idempotent=False,
+        )
+
+    async def record_goal_step(
+        self, scope_id: str, *, command_id: str, event_id: str, executed: bool
+    ) -> dict[str, Any]:
+        """Confirm execution of a command. Its outcome is observed separately."""
+        _require_key(self.public, "record_goal_step()")
+        return await self._request(
+            "POST",
+            f"/v1/goals/step/{_encode_scope_path(scope_id)}",
+            json_body=_goal_step_body(command_id, event_id, executed),
+            idempotent=False,
         )
 
     # -- player forecast (engine 1.13.0+) -------------------------------------------------
