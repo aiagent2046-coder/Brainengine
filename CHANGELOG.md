@@ -2,6 +2,11 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [Unreleased]
+
+- Added `open_expectation`, `resolve_expectation`, `expectations` and `clear_expectations` to both clients. The new calls require server support for `/v1/expectations`.
+- Added local `rank_choices` for weighing actions against observed outcomes and an offline replay across two histories and a restart.
+
 ## [0.7.1] — 2026-12-10
 
 - `sandbox_pulse()` validates `reward_signal` within [-1, 1] locally — the same contract as `sleep()` ("out of range raises, it is not clamped"). Before, out-of-range rewards slipped through this second door and were silently clamped by the engine. Stimuli values are documented as sensor currents in [0, 1] (the engine clamps outside that range).

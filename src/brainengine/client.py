@@ -247,6 +247,53 @@ def _complete_body(
     return body
 
 
+_EXPECTATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$")
+_EXPECTATION_OUTCOMES = ("occurred", "did_not_occur", "unknown", "withdrawn")
+
+
+def _expectation_id(name: str, value: str) -> str:
+    if not isinstance(value, str) or not _EXPECTATION_ID_RE.fullmatch(value):
+        raise BrainValidationError(422, f"{name} must match {_EXPECTATION_ID_RE.pattern}.")
+    return value
+
+
+def _open_expectation_body(
+    expectation_id: str,
+    key: str,
+    source_event_id: str,
+    prediction: float | None,
+    delivered_reply_id: str | None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "expectation_id": _expectation_id("expectation_id", expectation_id),
+        "key": _expectation_id("key", key),
+        "source_event_id": _expectation_id("source_event_id", source_event_id),
+    }
+    if prediction is not None:
+        if (
+            isinstance(prediction, bool)
+            or not isinstance(prediction, (int, float))
+            or not 0.0 <= prediction <= 1.0
+        ):
+            raise BrainValidationError(422, "prediction must be a finite number within [0, 1].")
+        body["prediction"] = float(prediction)
+    if delivered_reply_id is not None:
+        body["delivered_reply_id"] = _expectation_id("delivered_reply_id", delivered_reply_id)
+    return body
+
+
+def _resolve_expectation_body(
+    expectation_id: str, outcome_event_id: str, outcome: str
+) -> dict[str, Any]:
+    if not isinstance(outcome, str) or outcome not in _EXPECTATION_OUTCOMES:
+        raise BrainValidationError(422, f"outcome must be one of {', '.join(_EXPECTATION_OUTCOMES)}.")
+    return {
+        "expectation_id": _expectation_id("expectation_id", expectation_id),
+        "outcome_event_id": _expectation_id("outcome_event_id", outcome_event_id),
+        "outcome": outcome,
+    }
+
+
 def _character_fields(character_id: str | None, game_hour: float | None) -> dict[str, Any]:
     """Optional ADR-0003 fields; absent when unused, so older engines see the old body."""
     fields: dict[str, Any] = {}
@@ -725,6 +772,63 @@ class BrainEngine:
             raise
         return True
 
+    def open_expectation(
+        self,
+        scope_id: str,
+        *,
+        expectation_id: str,
+        key: str,
+        source_event_id: str,
+        prediction: float | None = None,
+        delivered_reply_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Record an expectation before observing its outcome.
+
+        Omit prediction to let the engine estimate the probability for this key.
+        Pass delivered_reply_id only after the delivery channel confirms the reply reached
+        the recipient. An accepted reply() alone does not confirm delivery.
+        """
+        _require_key(self.public, "open_expectation()")
+        body = _open_expectation_body(
+            expectation_id, key, source_event_id, prediction, delivered_reply_id
+        )
+        return self._request(
+            "POST",
+            f"/v1/expectations/open/{_encode_scope_path(scope_id)}",
+            json_body=body,
+            idempotent=False,
+        )
+
+    def resolve_expectation(
+        self,
+        scope_id: str,
+        *,
+        expectation_id: str,
+        outcome_event_id: str,
+        outcome: str,
+    ) -> dict[str, Any]:
+        """Report occurred, did_not_occur, unknown or withdrawn for an open expectation."""
+        _require_key(self.public, "resolve_expectation()")
+        body = _resolve_expectation_body(expectation_id, outcome_event_id, outcome)
+        return self._request(
+            "POST",
+            f"/v1/expectations/resolve/{_encode_scope_path(scope_id)}",
+            json_body=body,
+            idempotent=False,
+        )
+
+    def expectations(self, scope_id: str) -> dict[str, Any]:
+        """Read the expectation state for this scope."""
+        _require_key(self.public, "expectations()")
+        return self._request("GET", f"/v1/expectations/{_encode_scope_path(scope_id)}")
+
+    def clear_expectations(self, scope_id: str) -> dict[str, Any]:
+        """Delete this scope's expectation state without retrying the deletion."""
+        _require_key(self.public, "clear_expectations()")
+        return self._request(
+            "DELETE", f"/v1/expectations/{_encode_scope_path(scope_id)}", idempotent=False
+        )
+
     # -- player forecast (engine 1.13.0+) -------------------------------------------------
 
     def define_forecast_schema(
@@ -1104,6 +1208,62 @@ class AsyncBrainEngine:
                 return False
             raise
         return True
+
+    async def open_expectation(
+        self,
+        scope_id: str,
+        *,
+        expectation_id: str,
+        key: str,
+        source_event_id: str,
+        prediction: float | None = None,
+        delivered_reply_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Record an expectation (see `BrainEngine.open_expectation`).
+
+        Pass delivered_reply_id only after confirmed delivery. An accepted reply() alone
+        does not confirm delivery.
+        """
+        _require_key(self.public, "open_expectation()")
+        body = _open_expectation_body(
+            expectation_id, key, source_event_id, prediction, delivered_reply_id
+        )
+        return await self._request(
+            "POST",
+            f"/v1/expectations/open/{_encode_scope_path(scope_id)}",
+            json_body=body,
+            idempotent=False,
+        )
+
+    async def resolve_expectation(
+        self,
+        scope_id: str,
+        *,
+        expectation_id: str,
+        outcome_event_id: str,
+        outcome: str,
+    ) -> dict[str, Any]:
+        """Report the observed outcome (see `BrainEngine.resolve_expectation`)."""
+        _require_key(self.public, "resolve_expectation()")
+        body = _resolve_expectation_body(expectation_id, outcome_event_id, outcome)
+        return await self._request(
+            "POST",
+            f"/v1/expectations/resolve/{_encode_scope_path(scope_id)}",
+            json_body=body,
+            idempotent=False,
+        )
+
+    async def expectations(self, scope_id: str) -> dict[str, Any]:
+        """Read the expectation state for this scope."""
+        _require_key(self.public, "expectations()")
+        return await self._request("GET", f"/v1/expectations/{_encode_scope_path(scope_id)}")
+
+    async def clear_expectations(self, scope_id: str) -> dict[str, Any]:
+        """Delete this scope's expectation state without retrying the deletion."""
+        _require_key(self.public, "clear_expectations()")
+        return await self._request(
+            "DELETE", f"/v1/expectations/{_encode_scope_path(scope_id)}", idempotent=False
+        )
 
     # -- player forecast (engine 1.13.0+) -------------------------------------------------
 
