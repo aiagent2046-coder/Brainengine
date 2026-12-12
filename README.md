@@ -141,6 +141,35 @@ brain.experience(scope, "warmth", intensity=0.6, reflection="My essay got accept
 
 For a message your app decides on itself (a reminder of the user's exam), check `heartbeat(scope)["silence_reason"]` (empty means it will not disturb), then take `claim_proactive_slot(scope)`: it shares the daily cap and cooldown with the agent's own first messages.
 
+## Learning from a delayed outcome (engine 1.14.0+)
+
+Use one scope per agent–partner pair. A prediction is about a specific observable event, such as a partner signing in for a shift. Your app decides what counts as evidence. It supplies an opaque event ID and a stable key. This feature requires BrainEngine 1.14.0 or later and an API key.
+
+```python
+from brainengine import rank_choices
+
+scope = "npc:keeper:p:42"
+brain.ingest(scope, "Partner requests a slot.", event_id="request-7", reaction="neutral")
+brain.open_expectation(scope, expectation_id="shift-7", key="partner_signs_in",
+                       source_event_id="request-7")
+
+# Other events may pass. Later, the authoritative roster closes.
+brain.ingest(scope, "Partner signed in.", event_id="roster-7", reaction="neutral")
+state = brain.resolve_expectation(scope, expectation_id="shift-7",
+                                  outcome_event_id="roster-7", outcome="occurred")
+probability = state["beliefs"]["partner_signs_in"]["probability"]
+choices = rank_choices(probability, {"reserve_pair": (4.0, -4.0), "solo": (0.0, 0.0)})
+```
+
+- Open and resolve immediately after their respective successful `ingest` calls in the same scope. Use distinct event IDs and a unique expectation ID. All IDs used by these methods except the scope, including `key`, must match `[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}`.
+- To track your agent's own action, call `reply` after the source event, deliver the accepted reply and pass `delivered_reply_id` to `open_expectation` only after delivery is confirmed. The server checks the accepted turn. The application owns the delivery receipt.
+- `occurred` and `did_not_occur` require actual observations. `unknown` keeps the expectation pending. `withdrawn` closes it with no evidence. Silence alone never changes the counts.
+- The estimate starts at 0.5 and uses `(1 + positive) / (2 + positive + negative)`. Optional `prediction` records your prior forecast for measuring signed error. It adds no observations. `rank_choices` takes pairs of values for occurrence and nonoccurrence. Only offer eligible actions. The caller decides whether to act.
+- `expectations(scope)` returns `pending`, `beliefs` and the latest 64 closed episodes in `history`. Each scope can hold 32 pending expectations and 128 distinct keys across pending and learned entries. Only one expectation per key can be open. `clear_expectations(scope)` erases all three collections.
+- Both clients leave writes unretried. Read the state after an ambiguous response. An identical replay of a retained record returns `applied=False`. Stale or conflicting evidence returns HTTP 409.
+
+[Run the offline replay](examples/relationship_expectations.py) with Python 3.11+ and both matching source checkouts installed (core with its `cloud` extra). Two different histories receive 25 unrelated events, a server restart and the same final observation. The next choice differs and can change again with further evidence.
+
 ## Verifying `X-Brain-Signature` Webhooks
 
 ```python

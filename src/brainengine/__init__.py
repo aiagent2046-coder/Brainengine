@@ -1,5 +1,6 @@
 """Official Python SDK for BrainEngine Cloud & Synaptic Neuro Studio (`https://brain.drydock.co`)."""
 
+from .choices import rank_choices
 from .client import (
     DEFAULT_BASE_URL,
     INTENTION_STATUSES,
@@ -51,6 +52,7 @@ __all__ = [
     "GatewayError",
     "jcs_canonicalize",
     "jcs_sha256",
+    "rank_choices",
     "sanitize_npc_line",
     "is_trade_or_upsell_vetoed",
     "DEFAULT_GABA_VETO_THRESHOLD",
