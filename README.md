@@ -170,6 +170,12 @@ choices = rank_choices(probability, {"reserve_pair": (4.0, -4.0), "solo": (0.0, 
 
 [Run the offline replay](examples/relationship_expectations.py) with Python 3.11+ and both matching source checkouts installed (core with its `cloud` extra). Two different histories receive 25 unrelated events, a server restart and the same final observation. The next choice differs and can change again with further evidence.
 
+### Can a shopkeeper set her own stock target?
+
+Run `python examples/npc_initiative.py` with the same offline setup. [Mira's experiment](examples/npc_initiative.py) starts three visitors with the same shelf, resources and arrival time. Only their previous requests differ. For each additional dose Mira weighs the expected benefit of satisfying a request against the cost of brewing or trading. She keeps the resources when the scores tie.
+
+The game supplies a capacity and available recipes. The example computes a quantity and a deadline, saves the goal, and checks it again after a restart. If another character stocked the shelf, Mira spends nothing. The example also checks a change in demand and a run with the stored evidence removed. The stock rule lives in this example. The core stores observations and the SDK scores choices.
+
 ## Verifying `X-Brain-Signature` Webhooks
 
 ```python
