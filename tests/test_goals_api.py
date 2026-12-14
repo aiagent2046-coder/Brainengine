@@ -93,6 +93,21 @@ def test_unattributed_observation_omits_effect_command_id(call: Any) -> None:
     assert call(echo, "consider_goals", {**WORLD, "effect_command_id": None}) == WORLD
 
 
+def test_scene_requirements_follow_the_action_on_both_goal_checks(call: Any) -> None:
+    def echo(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=json.loads(req.content))
+
+    condition = {"subject": "npc:medic", "relation": "at", "value": "tavern"}
+    actions = [
+        {"name": "trade", "cost": 1, "limit": 1, "requires": [condition]},
+        {"name": "brew", "cost": 2, "limit": 1},
+    ]
+    offer = {**WORLD["opportunities"][0], "actions": actions}
+    for method, body in (("consider_goals", WORLD), ("claim_goal", CLAIM)):
+        payload = {**body, "opportunities": [offer]}
+        assert call(echo, method, payload) == payload
+
+
 def test_invalid_references_and_ambiguous_scalar_values_do_not_reach_the_engine(call: Any) -> None:
     def unexpected(req: httpx.Request) -> httpx.Response:
         pytest.fail(f"Unexpected request to {req.url}")

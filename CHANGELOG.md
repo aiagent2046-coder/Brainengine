@@ -2,6 +2,11 @@
 
 All notable changes to `brainengine-sdk`. This project follows [Semantic Versioning](https://semver.org/); before 1.0, breaking changes bump the minor version.
 
+## [0.10.0] — Unreleased
+
+- Added `observe_scene` and `scene_memory` to both Python clients for core 1.16.0+. NPCs retain distinct identities for namesakes and keep reports, hypotheses and dreams separate from confirmed facts.
+- Goal actions can require verified scene facts. The tavern replay checks three NPCs with different knowledge, two server restarts and a correction to an unverified guess. Clearing expectations also erases scene memory on core 1.16.0+.
+
 ## [0.9.0] — Unreleased
 
 - Both Python clients support `consider_goals`, `goals`, `claim_goal` and `record_goal_step` with BrainEngine core 1.15.0+. The core selects and persists the objective. The host confirms execution and can identify the command responsible for an observed effect.
