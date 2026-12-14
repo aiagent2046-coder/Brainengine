@@ -165,7 +165,7 @@ choices = rank_choices(probability, {"reserve_pair": (4.0, -4.0), "solo": (0.0, 
 - To track your agent's own action, call `reply` after the source event, deliver the accepted reply and pass `delivered_reply_id` to `open_expectation` only after delivery is confirmed. The server checks the accepted turn. The application owns the delivery receipt.
 - `occurred` and `did_not_occur` require actual observations. `unknown` keeps the expectation pending. `withdrawn` closes it with no evidence. Silence alone never changes the counts.
 - The estimate starts at 0.5 and uses `(1 + positive) / (2 + positive + negative)`. Optional `prediction` records your prior forecast for measuring signed error. It adds no observations. `rank_choices` takes pairs of values for occurrence and nonoccurrence. Only offer eligible actions. The caller decides whether to act.
-- `expectations(scope)` returns `pending`, `beliefs` and the latest 64 closed episodes in `history`. Each scope can hold 32 pending expectations and 128 distinct keys across pending and learned entries. Only one expectation per key can be open. `clear_expectations(scope)` erases all three collections and any derived goals.
+- `expectations(scope)` returns `pending`, `beliefs` and the latest 64 closed episodes in `history`. Each scope can hold 32 pending expectations and 128 distinct keys across pending and learned entries. Only one expectation per key can be open. `clear_expectations(scope)` erases all three collections, derived goals and any scene memory.
 - Both clients leave writes unretried. Read the state after an ambiguous response. An identical replay of a retained record returns `applied=False`. Stale or conflicting evidence returns HTTP 409.
 
 [Run the offline replay](examples/relationship_expectations.py) with Python 3.11+ and both matching source checkouts installed (core with its `cloud` extra). Two different histories receive 25 unrelated events, a server restart and the same final observation. The next choice differs and can change again with further evidence.
@@ -189,6 +189,33 @@ Use Python 3.11+, this SDK and the matching core checkout with its `cloud` extra
 
 - [Mira's shop](examples/npc_initiative.py) runs with `python examples/npc_initiative.py`. With one dose on the shelf, different histories lead to waiting, stocking two doses or stocking three. After a restart, Mira can trade if herbs ran out. If Bran stocked the shelf first, she spends nothing.
 - [Onyx in Duel](examples/onyx_initiative.py) also needs Node.js and a local [Duel checkout with the action timeline](https://github.com/aiagent2046-coder/brainengine-duel/tree/b40c171b4ac6d75102a8bf53229576ae7b632726). Run `python examples/onyx_initiative.py ../brainengine-duel` with the path to that checkout. Six paired seeds produce interrupted or completed recoveries. In the same test scene, Onyx either increases the gap from 564 to 664 or waits. The replay measures movement in the local simulator. It leaves the live bot and Unity client unchanged.
+
+### What did this NPC actually see?
+
+With SDK 0.10.0+ and core 1.16.0+, both Python clients can save structured scene evidence for one observer. Use an authenticated game backend, a separate scope per NPC, story and player, and stable entity IDs. Keep the display names in the game. When using `NpcGateway`, select `per_player_memory=True` for private player histories.
+
+```python
+scope = "npc:mira:p:7"
+visitor = {"subject": "visit-7", "relation": "visitor", "value": "guest-29"}
+brain.ingest(scope, "Register checked", event_id="book", reaction="neutral")
+brain.observe_scene(scope, event_id="book", source="observed", facts=[
+    {"subject": "guest-17", "relation": "alias", "value": "name-3"},
+    {"subject": "guest-29", "relation": "alias", "value": "name-3"},
+])
+assert brain.scene_memory(scope)["aliases"]["name-3"] == ["guest-17", "guest-29"]
+
+brain.ingest(scope, "Badge checked", event_id="badge", reaction="neutral")
+brain.observe_scene(scope, event_id="badge", source="confirmed", facts=[visitor])
+# Add this method to an opportunity when planning and again when claiming.
+action = {"name": "trail-chart", "cost": 1, "limit": 1, "requires": [visitor]}
+```
+
+- The server decides which events the character witnessed and how reliable each source is. `observed` and `confirmed` supply current facts. `reported`, `hypothesis` and `dream` go to separate `leads`. A shared name is only a list of candidates. The engine never infers a visitor from that list.
+- Use one batch of 1–16 distinct `(subject, relation)` pairs per freshly ingested event before calling the planner. Event IDs and fact fields use the same opaque ID format as expectations. To correct a fact, include `"replaces": "badge"` with its current event ID in the new fact. To retract it, also set `value` to `None`. The next authoritative observation of a slot clears its earlier leads.
+- An action can require 1–8 verified facts. Use only `subject`, `relation` and `value` in each requirement. The reserved relation `alias` cannot authorize a step. The engine checks all requirements before ranking actions and again at claim. A different recipient requires fresh approval. Look at `scene_evidence` for the supporting scene event IDs and `evidence` for the learned outcomes.
+- Each scope retains up to 128 current facts and the most recent 32 leads. Retire outdated facts explicitly. `clear_expectations` also clears facts, leads and goals. Ingest a fresh event after clearing.
+
+Run [the tavern replay](examples/tavern_memory.py) with `python examples/tavern_memory.py` in the same local setup. Two travellers share a name. Three NPCs have the same experience of demand for maps. After 25 unrelated events and a restart, one prepares a river chart, another a trail chart, and the third waits for a badge. The replay checks delivery after a second restart.
 
 ## Verifying `X-Brain-Signature` Webhooks
 

@@ -251,7 +251,7 @@ _EXPECTATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$")
 _EXPECTATION_OUTCOMES = ("occurred", "did_not_occur", "unknown", "withdrawn")
 
 
-def _expectation_id(name: str, value: str) -> str:
+def _expectation_id(name: str, value: str | None) -> str:
     if not isinstance(value, str) or not _EXPECTATION_ID_RE.fullmatch(value):
         raise BrainValidationError(422, f"{name} must match {_EXPECTATION_ID_RE.pattern}.")
     return value
@@ -292,6 +292,44 @@ def _resolve_expectation_body(
         "outcome_event_id": _expectation_id("outcome_event_id", outcome_event_id),
         "outcome": outcome,
     }
+
+
+_SCENE_SOURCES = ("observed", "confirmed", "reported", "hypothesis", "dream")
+_SCENE_FIELDS = frozenset({"subject", "relation", "value"})
+
+
+def _scene_body(
+    event_id: str, source: str, facts: list[dict[str, str | None]]
+) -> dict[str, Any]:
+    _expectation_id("event_id", event_id)
+    if not isinstance(source, str) or source not in _SCENE_SOURCES:
+        raise BrainValidationError(422, f"source must be one of {', '.join(_SCENE_SOURCES)}.")
+    if not isinstance(facts, list) or not 1 <= len(facts) <= 16:
+        raise BrainValidationError(422, "facts must be a list of 1 to 16 entries.")
+    seen: set[tuple[str, str]] = set()
+    for index, fact in enumerate(facts):
+        field = f"facts[{index}]"
+        if not isinstance(fact, dict) or fact.keys() - {"replaces"} != _SCENE_FIELDS:
+            raise BrainValidationError(
+                422, f"{field} requires subject, relation, value and optional replaces."
+            )
+        slot = (
+            _expectation_id(f"{field}.subject", fact["subject"]),
+            _expectation_id(f"{field}.relation", fact["relation"]),
+        )
+        if slot in seen:
+            raise BrainValidationError(422, f"{field} repeats a subject and relation.")
+        seen.add(slot)
+        if "replaces" in fact:
+            if source not in ("observed", "confirmed"):
+                raise BrainValidationError(422, f"{field}.replaces requires observed or confirmed.")
+            _expectation_id(f"{field}.replaces", fact["replaces"])
+        if fact["value"] is None:
+            if "replaces" not in fact:
+                raise BrainValidationError(422, f"{field} needs replaces to remove a value.")
+        else:
+            _expectation_id(f"{field}.value", fact["value"])
+    return {"event_id": event_id, "source": source, "facts": facts}
 
 
 def _goal_body(
@@ -851,10 +889,37 @@ class BrainEngine:
         return self._request("GET", f"/v1/expectations/{_encode_scope_path(scope_id)}")
 
     def clear_expectations(self, scope_id: str) -> dict[str, Any]:
-        """Delete this scope's expectations and derived goals without retrying the deletion."""
+        """Delete this scope's expectations, goals and scene memory without retrying."""
         _require_key(self.public, "clear_expectations()")
         return self._request(
             "DELETE", f"/v1/expectations/{_encode_scope_path(scope_id)}", idempotent=False
+        )
+
+    def scene_memory(self, scope_id: str) -> dict[str, Any]:
+        """Read this observer's facts, alias candidates and unconfirmed leads."""
+        _require_key(self.public, "scene_memory()")
+        return self._request("GET", f"/v1/scene/{_encode_scope_path(scope_id)}")
+
+    def observe_scene(
+        self,
+        scope_id: str,
+        *,
+        event_id: str,
+        source: str,
+        facts: list[dict[str, str | None]],
+    ) -> dict[str, Any]:
+        """Attach scene evidence to the latest ingested event (core 1.16.0+).
+
+        Use stable entity IDs for subjects. Only observed and confirmed evidence can
+        replace a fact. Supply its previous event ID in replaces and use a null value
+        to retract it. Reports, hypotheses and dreams stay separate as leads.
+        """
+        _require_key(self.public, "observe_scene()")
+        return self._request(
+            "POST",
+            f"/v1/scene/{_encode_scope_path(scope_id)}",
+            json_body=_scene_body(event_id, source, facts),
+            idempotent=False,
         )
 
     def goals(self, scope_id: str) -> dict[str, Any]:
@@ -1345,10 +1410,32 @@ class AsyncBrainEngine:
         return await self._request("GET", f"/v1/expectations/{_encode_scope_path(scope_id)}")
 
     async def clear_expectations(self, scope_id: str) -> dict[str, Any]:
-        """Delete this scope's expectations and derived goals without retrying the deletion."""
+        """Delete this scope's expectations, goals and scene memory without retrying."""
         _require_key(self.public, "clear_expectations()")
         return await self._request(
             "DELETE", f"/v1/expectations/{_encode_scope_path(scope_id)}", idempotent=False
+        )
+
+    async def scene_memory(self, scope_id: str) -> dict[str, Any]:
+        """Read this observer's facts, alias candidates and unconfirmed leads."""
+        _require_key(self.public, "scene_memory()")
+        return await self._request("GET", f"/v1/scene/{_encode_scope_path(scope_id)}")
+
+    async def observe_scene(
+        self,
+        scope_id: str,
+        *,
+        event_id: str,
+        source: str,
+        facts: list[dict[str, str | None]],
+    ) -> dict[str, Any]:
+        """Attach evidence to the latest ingested event (see `BrainEngine.observe_scene`)."""
+        _require_key(self.public, "observe_scene()")
+        return await self._request(
+            "POST",
+            f"/v1/scene/{_encode_scope_path(scope_id)}",
+            json_body=_scene_body(event_id, source, facts),
+            idempotent=False,
         )
 
     async def goals(self, scope_id: str) -> dict[str, Any]:
