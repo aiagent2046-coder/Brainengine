@@ -1,0 +1,1 @@
+- Pass an `event_id` to `ingest` calls, since it serves as the idempotent event key.
